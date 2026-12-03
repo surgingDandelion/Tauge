@@ -1761,7 +1761,7 @@ final class AppState: ObservableObject {
             (L("新建主机"), "⌘N", { [weak self] in self?.editingHost = SSHHost(name: "", hostname: "") }),
             (L("新建分组…"), "⇧⌘N", { [weak self] in self?.beginNewGroup() }),
             (L("新建工作区…"), "⇧⌘B", { [weak self] in self?.promptCreateBoard() }),
-            (L("快捷命令…"), "⇧⌘K", { [weak self] in self?.showQuickCommands() }),
+            (L("快捷命令…"), L("双击 Control"), { [weak self] in self?.showQuickCommands() }),
             (L("管理快捷命令…"), "", { [weak self] in self?.showQuickCommandManager() }),
             (L("打开设置"), "⌘,", { [weak self] in self?.showingSettings = true }),
             (L("传输中心"), "⇧⌘J", { [weak self] in self?.showingTransferCenter = true }),

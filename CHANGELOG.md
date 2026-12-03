@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.14] — 2026-12-03
+
+### 改进
+
+- 快捷命令改为双击 `Control` 唤出，保留 `⇧⌘K` 作为备用入口。只有两次干净、独立的 Control 轻按才会触发；`Ctrl+C`、`Ctrl+方向键` 等组合键和中间夹杂其它按键的操作都不会误触。
+
 ## [1.2.13] — 2026-12-03
 
 ### 新增

@@ -472,7 +472,7 @@ struct QuickCommandsView: View {
                 Text(L("还没有快捷命令"))
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Color.primary)
-                Text(L("把常用命令存成模板，按 ⇧⌘K 随时粘贴到当前终端。"))
+                Text(L("把常用命令存成模板，双击 Control 随时粘贴到当前终端。"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondary)
                     .multilineTextAlignment(.center)

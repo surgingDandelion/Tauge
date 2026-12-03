@@ -75,6 +75,8 @@ struct TaugeApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var monitor: Any?
+    private var flagsMonitor: Any?
+    private var doubleControlDetector = DoubleControlTapDetector(interval: NSEvent.doubleClickInterval)
     private var statusItem: NSStatusItem?
     private var windowObservers: [NSObjectProtocol] = []
     private var languageObserver: NSObjectProtocol?
@@ -119,7 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Cmd+W belongs to tabs, not to the window. SwiftUI always installs a
         // Close Window item for WindowGroup, so we intercept the key down and
         // close the active tab when one is open.
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.doubleControlDetector.handleKeyDown(controlDown: event.modifierFlags.contains(.control),
+                                                      at: event.timestamp)
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let app = AppState.shared
             if flags == .command, event.charactersIgnoringModifiers == "w" {
@@ -138,17 +142,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app.handOffKeyEventToTerminalIfNeeded(event)
             return event
         }
+        // Double-tap Control opens the quick-command deck without asking the
+        // right hand to leave the mouse. Only clean, standalone taps count; any
+        // Control chord or intervening key is rejected by the detector.
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            guard let self else { return event }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let otherModifiers = !flags.intersection([.command, .option, .shift]).isEmpty
+            if self.doubleControlDetector.handleFlagsChange(controlDown: flags.contains(.control),
+                                                            otherModifiers: otherModifiers,
+                                                            at: event.timestamp) {
+                AppState.shared.showQuickCommands()
+            }
+            return event
+        }
         FocusSelfTest.runIfRequested()
         // GitHub-tag updater: check once shortly after launch, at most daily.
         UpdateController.shared.scheduleAutomaticCheck()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        // A flagsChanged release may be lost while another app owns the
+        // keyboard; start the double-Control state fresh on every activation.
+        doubleControlDetector.reset()
         // Coming back from another app leaves the keyboard on the window itself.
         AppState.shared.restoreTerminalFocusIfNeeded()
         // Tabs and panes restored from the catalog are idle until something
         // dials them; coming back to the window is the natural moment.
         AppState.shared.resumeIdleSelection()
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        doubleControlDetector.reset()
     }
 
     // MARK: - Menu bar item
@@ -269,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let monitor { NSEvent.removeMonitor(monitor) }
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
         for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
         // Must be synchronous here: a debounced Task will not run before the

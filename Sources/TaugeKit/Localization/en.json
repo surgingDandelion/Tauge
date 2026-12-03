@@ -1044,5 +1044,11 @@
   "模板会原样粘贴到终端，不会自动回车": "The template is pasted as-is without pressing Return",
   "粘贴到 %@": "Paste to %@",
   "继续编辑": "Keep Editing",
-  "选择一条命令查看内容": "Select a command to preview it"
+  "选择一条命令查看内容": "Select a command to preview it",
+  "双击 Control": "Double-tap Control",
+  "双击 Control 唤出快捷命令": "Double-tap Control to open Quick Commands",
+  "双击 Control 唤出，选中后直接粘贴到当前终端，不会自动回车。": "Double-tap Control to open it. The selected command is pasted into the current terminal without pressing Return.",
+  "快捷命令（备用）": "Quick Commands (alternate)",
+  "把常用命令存成模板，双击 Control 随时粘贴到当前终端。": "Save frequently used commands as templates, then double-tap Control to paste one into the current terminal.",
+  "新建一条，之后双击 Control 即可粘贴到当前终端。": "Create one, then double-tap Control to paste it into the current terminal."
 }

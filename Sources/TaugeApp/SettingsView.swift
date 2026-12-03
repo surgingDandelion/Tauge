@@ -453,7 +453,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(L("%d 条命令", app.quickCommands.count))
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text(L("在任意终端按 ⇧⌘K 唤出，选中后直接粘贴到当前终端，不会自动回车。"))
+                        Text(L("双击 Control 唤出，选中后直接粘贴到当前终端，不会自动回车。"))
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.secondary)
                     }
@@ -483,7 +483,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(L("还没有快捷命令"))
                     .font(.system(size: 12.5, weight: .semibold))
-                Text(L("新建一条，之后按 ⇧⌘K 即可粘贴到当前终端。"))
+                Text(L("新建一条，之后双击 Control 即可粘贴到当前终端。"))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.secondary)
             }
@@ -987,7 +987,8 @@ struct SettingsView: View {
             (L("切换标签 1–9"), "⌘1 … ⌘9"),
             (L("增/减字号"), "⌘+ / ⌘-"),
             (L("快速打开"), "⌘K"),
-            (L("快捷命令"), "⇧⌘K"),
+            (L("快捷命令"), L("双击 Control")),
+            (L("快捷命令（备用）"), "⇧⌘K"),
             (L("传输中心"), "⇧⌘J"),
             (L("新建主机"), "⌘N"),
             (L("新建分组"), "⇧⌘N"),

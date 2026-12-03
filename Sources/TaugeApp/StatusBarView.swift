@@ -75,7 +75,7 @@ struct StatusBarView: View {
                 app.showQuickCommands()
             } label: {
                 HStack(spacing: 4) {
-                    Text("⇧⌘K")
+                    Text("⌃⌃")
                         .font(TechFont.mono(8, .semibold))
                         .padding(.horizontal, 3.5)
                         .padding(.vertical, 1)
@@ -93,7 +93,7 @@ struct StatusBarView: View {
                 }
             }
             .buttonStyle(.plain)
-            .help(L("快捷命令…"))
+            .help(L("双击 Control 唤出快捷命令"))
             Button {
                 app.showQuickOpen()
             } label: {

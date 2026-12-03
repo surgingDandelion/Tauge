@@ -91,8 +91,9 @@ the current Tauge data directory before opening them.
   `↑`/`↓` pick a row. `↩` connects, `⌘↩` opens the highlighted host as an SFTP
   tab, and each host takes a single row.
 - Save deployment, troubleshooting, or log commands as quick commands:
-  `⇧⌘K` opens the palette and pastes the selected template into the current
-  terminal without pressing Return. Manage them in Settings → Quick Commands.
+  double-tap `Control` (or press `⇧⌘K`) to open the palette and paste the
+  selected template into the current terminal without pressing Return. Manage
+  them in Settings → Quick Commands.
 - A menu-bar item for opening the window, starting a terminal or SFTP tab, and
   checking transfers.
 - English and Simplified Chinese, switchable at runtime.
