@@ -100,6 +100,7 @@ final class AppState: ObservableObject {
     @Published private(set) var hosts: [SSHHost] = []
     @Published private(set) var proxies: [ProxyConfig] = []
     @Published private(set) var keys: [PrivateKeyRecord] = []
+    @Published private(set) var quickCommands: [QuickCommand] = []
     @Published var knownHosts: [KnownHostEntry] = []
     @Published var recentHosts: [SSHHost] = []
     /// Operating system detected after login, per host. Drives the sidebar,
@@ -152,8 +153,15 @@ final class AppState: ObservableObject {
     @Published var editingProxy: ProxyConfig?
     @Published var showingKeyImporter = false
     @Published var showingSettings = false
+    /// One-shot routing request for the settings sheet: the quick-command
+    /// palette can jump straight to its management editor.
+    @Published var pendingSettingsSection: String?
+    @Published var pendingQuickCommandID: UUID?
+    @Published var pendingQuickCommandCreate = false
     @Published var showingTransferCenter = false
     @Published var showingCommandPalette = false
+    /// The quick-command palette (⌘⇧K). An overlay, like quick open.
+    @Published var showingQuickCommands = false
     @Published var showingBoardCreate = false
     /// Set when saving a draft workspace: the sheet asks for the name it should
     /// keep in the catalog.
@@ -269,6 +277,7 @@ final class AppState: ObservableObject {
             }
             proxies = try store.proxies()
             keys = try store.privateKeys()
+            quickCommands = try store.quickCommands()
             knownHosts = try store.hostKeys()
             recentHosts = try store.recentHosts(limit: 20)
             hostPlatforms = try store.hostPlatforms()
@@ -907,7 +916,21 @@ final class AppState: ObservableObject {
     /// the workspace tab, otherwise the selected tab. Browser-only tabs have no
     /// terminal and therefore nothing to focus.
     var activeTerminalView: TaugeTerminalView? {
-        (selectedBoardID != nil ? focusedBoardSession : selectedTab)?.bridge.view
+        activeTerminalTab?.bridge.view
+    }
+
+    /// The session a quick command is pasted into: the focused workspace pane
+    /// or the selected tab. SFTP-only tabs have no shell to receive text.
+    var activeTerminalTab: TerminalTab? {
+        let tab = selectedBoardID != nil ? focusedBoardSession : selectedTab
+        return tab?.kind == .terminal ? tab : nil
+    }
+
+    /// True when a quick command can actually reach a live shell. A mounted
+    /// terminal view can outlive its channel (disconnected tab), so both the
+    /// view and the session are required.
+    var canPasteQuickCommand: Bool {
+        activeTerminalTab?.isTerminalActive == true && activeTerminalView != nil
     }
 
     /// True while one of our own sheets owns the window. The quick-open panel is
@@ -923,6 +946,7 @@ final class AppState: ObservableObject {
     /// ⌘K. Opens the quick-open panel, or closes it when it is already up.
     func showQuickOpen() {
         guard !hasPresentedSheet, alert == nil else { return }
+        showingQuickCommands = false
         showingCommandPalette.toggle()
         if showingCommandPalette {
             NSApp.activate(ignoringOtherApps: true)
@@ -931,12 +955,45 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// ⌘⇧K. Opens the quick-command palette, or closes it when it is already up.
+    /// The panel only pastes; it never runs the command.
+    func showQuickCommands() {
+        guard !hasPresentedSheet, alert == nil else { return }
+        showingCommandPalette = false
+        showingQuickCommands.toggle()
+        if showingQuickCommands {
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            scheduleTerminalFocus(0.05)
+        }
+    }
+
+    func dismissQuickCommands() {
+        guard showingQuickCommands else { return }
+        showingQuickCommands = false
+        scheduleTerminalFocus(0.05)
+    }
+
+    /// Opens settings directly on the quick-command section, optionally with a
+    /// command selected for editing (used by the palette's ⌘E shortcut).
+    func showQuickCommandManager(editing id: UUID? = nil, creating: Bool = false) {
+        guard !hasPresentedSheet, alert == nil else { return }
+        showingQuickCommands = false
+        showingCommandPalette = false
+        showingCatalogSearch = false
+        pendingSettingsSection = "commands"
+        pendingQuickCommandID = id
+        pendingQuickCommandCreate = creating
+        showingSettings = true
+    }
+
     /// Full catalog search temporarily takes the content area without changing
     /// which terminal or workspace will resume when the search closes.
     func showCatalogSearch(initialQuery: String? = nil) {
         guard !hasPresentedSheet, alert == nil else { return }
         if let initialQuery { catalogSearchQuery = initialQuery }
         showingCommandPalette = false
+        showingQuickCommands = false
         showingCatalogSearch = true
     }
 
@@ -947,7 +1004,7 @@ final class AppState: ObservableObject {
 
     /// True while one of our own dialogs/sheets owns the keyboard.
     private var hasPresentedDialog: Bool {
-        hasPresentedSheet || alert != nil || showingCommandPalette || showingCatalogSearch
+        hasPresentedSheet || alert != nil || showingCommandPalette || showingQuickCommands || showingCatalogSearch
     }
 
     /// Hands the keyboard back to the terminal. SwiftTerm's view never becomes
@@ -1704,6 +1761,8 @@ final class AppState: ObservableObject {
             (L("新建主机"), "⌘N", { [weak self] in self?.editingHost = SSHHost(name: "", hostname: "") }),
             (L("新建分组…"), "⇧⌘N", { [weak self] in self?.beginNewGroup() }),
             (L("新建工作区…"), "⇧⌘B", { [weak self] in self?.promptCreateBoard() }),
+            (L("快捷命令…"), "⇧⌘K", { [weak self] in self?.showQuickCommands() }),
+            (L("管理快捷命令…"), "", { [weak self] in self?.showQuickCommandManager() }),
             (L("打开设置"), "⌘,", { [weak self] in self?.showingSettings = true }),
             (L("传输中心"), "⇧⌘J", { [weak self] in self?.showingTransferCenter = true }),
             (L("从 ~/.ssh/config 导入"), "", { [weak self] in self?.importSSHConfig() }),
@@ -1775,6 +1834,123 @@ final class AppState: ObservableObject {
         } else {
             item.action?()
         }
+    }
+
+    // MARK: - Quick commands
+
+    /// Ranks saved commands for the ⌘⇧K palette. An empty query keeps the
+    /// catalog order (manual sort, then name) so the first Return is predictable.
+    func quickCommandResults(query: String) -> [QuickCommand] {
+        let commands = quickCommands
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return commands }
+        let candidates = commands.map {
+            QuickOpen.Candidate(id: $0.id.uuidString,
+                                title: $0.name,
+                                keywords: $0.quickOpenKeywords,
+                                weight: $0.quickOpenWeight)
+        }
+        var byID: [UUID: QuickCommand] = [:]
+        for command in commands { byID[command.id] = command }
+        return QuickOpen.rank(candidates, query: query).compactMap {
+            UUID(uuidString: $0.candidate.id).flatMap { byID[$0] }
+        }
+    }
+
+    func quickCommand(id: UUID?) -> QuickCommand? {
+        guard let id else { return nil }
+        return quickCommands.first { $0.id == id }
+    }
+
+    /// Copies a template body to the system pasteboard without leaving the
+    /// palette. This is deliberately separate from pasting: copying does not
+    /// count as use and never touches the terminal.
+    func copyQuickCommand(_ command: QuickCommand) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(command.pastedBody, forType: .string)
+    }
+
+    /// Inserts the command into the active shell as a paste. It deliberately
+    /// does not append Return: choosing a snippet must never execute it.
+    @discardableResult
+    func pasteQuickCommand(_ command: QuickCommand) -> Bool {
+        showingQuickCommands = false
+        let body = command.pastedBody
+        guard !body.isEmpty else {
+            presentMessage(L("命令内容为空"), L("这条快捷命令还没有可以粘贴的内容。"))
+            return false
+        }
+        guard let tab = activeTerminalTab, tab.isTerminalActive, let terminal = tab.bridge.view else {
+            presentMessage(L("没有可粘贴的终端"),
+                           L("快捷命令会粘贴到当前终端。请先打开并连接一个终端标签，再选择命令。"))
+            return false
+        }
+        // Bracketed paste keeps newlines inert. Without it, a multi-line
+        // template would run line by line as soon as it is pasted, so ask first
+        // (the same promise the clipboard paste path makes).
+        if QuickCommand.needsPasteConfirmation(
+            body,
+            bracketedPaste: terminal.terminalStateSnapshot().bracketedPasteMode,
+            confirmsMultilinePaste: settings.confirmMultilinePaste
+        ) {
+            let lines = QuickCommand.pasteLineCount(body)
+            let alert = NSAlert()
+            alert.messageText = L("粘贴 %d 行命令？", lines)
+            alert.informativeText = L("当前终端未开启括号粘贴，换行可能立即执行多条命令。")
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: L("粘贴"))
+            alert.addButton(withTitle: L("取消"))
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                scheduleTerminalFocus(0.05)
+                return false
+            }
+        }
+        terminal.pasteText(body)
+        recordQuickCommandUse(command.id)
+        scheduleTerminalFocus(0.05)
+        return true
+    }
+
+    @discardableResult
+    func saveQuickCommand(_ command: QuickCommand, isNew: Bool) -> Bool {
+        var updated = command
+        updated.name = command.trimmedName
+        updated.command = command.pastedBody
+        updated.note = command.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        updated.updatedAt = Date()
+        if isNew {
+            updated.createdAt = Date()
+            updated.sortIndex = (quickCommands.map(\.sortIndex).max() ?? -1) + 1
+        }
+        guard !updated.name.isEmpty, !updated.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        do {
+            try store.save(quickCommand: updated)
+            quickCommands = try store.quickCommands()
+            return true
+        } catch {
+            present(error)
+            return false
+        }
+    }
+
+    func deleteQuickCommand(_ id: UUID) {
+        do {
+            try store.deleteQuickCommand(id: id)
+            quickCommands.removeAll { $0.id == id }
+        } catch {
+            present(error)
+        }
+    }
+
+    private func recordQuickCommandUse(_ id: UUID) {
+        let now = Date()
+        if let index = quickCommands.firstIndex(where: { $0.id == id }) {
+            quickCommands[index].useCount += 1
+            quickCommands[index].lastUsedAt = now
+        }
+        try? store.markQuickCommandUsed(id: id, at: now)
     }
 }
 

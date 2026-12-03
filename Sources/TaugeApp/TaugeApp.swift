@@ -173,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(statusItem(L("新建终端标签"), #selector(newTerminalTabFromMenuBar)))
         menu.addItem(.separator())
         menu.addItem(statusItem(L("快速打开…"), #selector(commandPaletteFromMenuBar)))
+        menu.addItem(statusItem(L("快捷命令…"), #selector(quickCommandsFromMenuBar)))
         menu.addItem(statusItem(L("传输中心…"), #selector(transferCenterFromMenuBar)))
         menu.addItem(.separator())
         let quit = NSMenuItem(title: L("退出 Tauge"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -214,6 +215,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func commandPaletteFromMenuBar() {
         showMainWindow()
         AppState.shared.showQuickOpen()
+    }
+
+    @objc private func quickCommandsFromMenuBar() {
+        showMainWindow()
+        AppState.shared.showQuickCommands()
     }
 
     @objc private func transferCenterFromMenuBar() {
@@ -399,6 +405,9 @@ struct TaugeCommands: Commands {
         CommandMenu(L("导航")) {
             Button(L("快速打开…")) { app.showQuickOpen() }
                 .keyboardShortcut("k", modifiers: .command)
+            Button(L("快捷命令…")) { app.showQuickCommands() }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+            Button(L("管理快捷命令…")) { app.showQuickCommandManager() }
             Button(L("全局搜索")) { app.showCatalogSearch() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
             Button(L("传输中心")) { app.showingTransferCenter = true }

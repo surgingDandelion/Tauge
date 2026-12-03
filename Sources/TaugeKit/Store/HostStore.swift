@@ -6,7 +6,7 @@ public final class HostStore: @unchecked Sendable {
     public let database: SQLiteDatabase
     private let jsonEncoder = JSONEncoder()
     private let jsonDecoder = JSONDecoder()
-    private static let schemaVersion = 4
+    private static let schemaVersion = 5
 
     public init(database: SQLiteDatabase, createSchema: Bool = true) throws {
         self.database = database
@@ -188,6 +188,23 @@ public final class HostStore: @unchecked Sendable {
             detected_at REAL NOT NULL
         );
         """)
+        // Saved command templates. The body is plain text and is never executed
+        // by the app: the palette pastes it into the active terminal.
+        try database.execute("""
+        CREATE TABLE IF NOT EXISTS quick_commands (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            command TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            tags TEXT NOT NULL DEFAULT '[]',
+            sort INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            last_used_at REAL,
+            use_count INTEGER NOT NULL DEFAULT 0
+        );
+        """)
+        try database.execute("CREATE INDEX IF NOT EXISTS idx_quick_commands_sort ON quick_commands(sort, name);")
         // Hosts saved before the compatibility transport existed default to the
         // built-in stack; the ALTER keeps existing databases readable.
         try ensureColumn(table: "hosts", column: "transport", definition: "TEXT")
@@ -772,6 +789,75 @@ public final class HostStore: @unchecked Sendable {
 
     public func deleteBoard(id: UUID) throws {
         try database.execute("DELETE FROM boards WHERE id = ?;", [.text(id.uuidString)])
+    }
+
+    // MARK: - Quick commands
+
+    public func quickCommands() throws -> [QuickCommand] {
+        let rows = try database.query("""
+        SELECT * FROM quick_commands ORDER BY sort ASC, name COLLATE NOCASE ASC;
+        """)
+        return rows.compactMap { row in
+            guard let id = row["id"]?.string.flatMap(UUID.init(uuidString:)),
+                  let name = row["name"]?.string,
+                  let command = row["command"]?.string else { return nil }
+            let tags: [String] = decode(row["tags"]?.string, as: [String].self) ?? []
+            return QuickCommand(
+                id: id,
+                name: name,
+                command: command,
+                note: row["note"]?.string ?? "",
+                tags: tags,
+                sortIndex: row["sort"]?.int ?? 0,
+                createdAt: Date(timeIntervalSince1970: row["created_at"]?.double ?? 0),
+                updatedAt: Date(timeIntervalSince1970: row["updated_at"]?.double ?? 0),
+                lastUsedAt: row["last_used_at"]?.double.map(Date.init(timeIntervalSince1970:)),
+                useCount: row["use_count"]?.int ?? 0
+            )
+        }
+    }
+
+    public func save(quickCommand: QuickCommand) throws {
+        let tags = encodeToString(quickCommand.tags) ?? "[]"
+        try database.execute("""
+        INSERT INTO quick_commands (id, name, command, note, tags, sort,
+            created_at, updated_at, last_used_at, use_count)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            command = excluded.command,
+            note = excluded.note,
+            tags = excluded.tags,
+            sort = excluded.sort,
+            updated_at = excluded.updated_at,
+            last_used_at = excluded.last_used_at,
+            use_count = excluded.use_count;
+        """, [
+            .text(quickCommand.id.uuidString),
+            .text(quickCommand.name),
+            .text(quickCommand.command),
+            .text(quickCommand.note),
+            .text(tags),
+            .int(Int64(quickCommand.sortIndex)),
+            .double(quickCommand.createdAt.timeIntervalSince1970),
+            .double(quickCommand.updatedAt.timeIntervalSince1970),
+            quickCommand.lastUsedAt.map { .double($0.timeIntervalSince1970) } ?? .null,
+            .int(Int64(quickCommand.useCount)),
+        ])
+    }
+
+    public func deleteQuickCommand(id: UUID) throws {
+        try database.execute("DELETE FROM quick_commands WHERE id = ?;", [.text(id.uuidString)])
+    }
+
+    /// Bumps the usage counters without rewriting the whole row, so the
+    /// user's edits (which may be in flight in the editor) are not clobbered.
+    public func markQuickCommandUsed(id: UUID, at date: Date = Date()) throws {
+        try database.execute("""
+        UPDATE quick_commands
+        SET use_count = use_count + 1, last_used_at = ?
+        WHERE id = ?;
+        """, [.double(date.timeIntervalSince1970), .text(id.uuidString)])
     }
 
     // MARK: - Settings / workspace

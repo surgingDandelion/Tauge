@@ -82,6 +82,12 @@ CJK 宽字符、鼠标上报、括号粘贴、OSC 8/52（SwiftTerm 内建）；`
 多行粘贴确认；Option 作为 Meta；字体/字号/行高/背景透明度/六套内置主题；
 断线保留内容 + 原因 + 指数退避重连 + tmux attach 提示；会话日志（`~/Logs/{host}/{date}.log`）；
 状态栏显示状态、路由（代理 + 跳板链）、编码与传输数。
+- ✅ 快捷命令：`⇧⌘K` 打开独立命令面板，按名称、命令正文、标签和备注搜索，
+  `↑↓` 选择、`↩` 粘贴、`⌘E` 编辑、`⌘N` 新建；选中内容通过 SwiftTerm 的粘贴路径
+  写入当前标签/工作区窗格，支持括号粘贴且不会自动回车；终端未开启括号粘贴时，多行模板会先确认。
+  模板保存在 SQLite
+  `quick_commands` 表，支持多行命令、标签、备注、排序与使用次数；管理入口在
+  「设置 → 快捷命令」，提供内联新建/编辑、删除确认。
 - ✅ 键盘焦点：SwiftTerm 的 `mouseDown` 不会 `makeFirstResponder`，焦点被 SwiftUI 界面拿走后再点终端也回不去，
   这是“终端有时无法输入命令”的根因。现在点击终端、切换标签/窗格、关闭查找栏或任何对话框、从别的 App 切回都会显式交还焦点
   （`Sources/TaugeApp/TerminalBridge.swift` 的 `takeFocus()`、`Sources/TaugeApp/AppState.swift` 的 `focusTerminal`/

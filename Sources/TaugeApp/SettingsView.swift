@@ -10,20 +10,35 @@ struct SettingsView: View {
     @ViewState private var editingProxyDraft: ProxyConfig?
     @ViewState private var expandedTestProxyID: UUID?
     @ViewState private var cliInstallMessage: String?
+    @ViewState private var commandDraft: QuickCommand?
+    @ViewState private var commandOriginal: QuickCommand?
+    @ViewState private var commandTagsText = ""
+    @ViewState private var commandIsNew = false
+    @ViewState private var commandError: String?
+    @ViewState private var commandPendingDelete: QuickCommand?
+    @ViewState private var recentlySavedCommandID: UUID?
+    @ViewState private var scrollToTopRequest = 0
+    @ViewState private var commandBodyFocused = false
+    @FocusState private var focusedCommandField: CommandField?
     private let onClose: (() -> Void)?
+
+    private enum CommandField: Hashable {
+        case name, tags, note, body
+    }
 
     init(onClose: (() -> Void)? = nil) {
         self.onClose = onClose
     }
 
     enum SettingsSection: String, CaseIterable, Identifiable {
-        case general, appearance, terminal, transfer, proxies, security, shortcuts, advanced, about
+        case general, appearance, terminal, commands, transfer, proxies, security, shortcuts, advanced, about
         var id: String { rawValue }
         var title: String {
             switch self {
             case .general: return L("通用")
             case .appearance: return L("外观")
             case .terminal: return L("终端")
+            case .commands: return L("快捷命令")
             case .transfer: return L("传输")
             case .proxies: return L("代理")
             case .security: return L("安全")
@@ -37,6 +52,7 @@ struct SettingsView: View {
             case .general: return "gearshape"
             case .appearance: return "paintpalette"
             case .terminal: return "terminal"
+            case .commands: return "chevron.left.forwardslash.chevron.right"
             case .transfer: return "arrow.up.arrow.down"
             case .proxies: return "network"
             case .security: return "lock.shield"
@@ -56,26 +72,35 @@ struct SettingsView: View {
             HStack(spacing: 0) {
                 sidebar
                 Theme.separator.frame(width: 1)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 19) {
-                        Text(selectedSection.title)
-                            .font(.system(size: 24, weight: .semibold))
-                            .accessibilityAddTraits(.isHeader)
-                        switch selectedSection {
-                        case .general: generalSection
-                        case .appearance: appearanceSection
-                        case .terminal: terminalSection
-                        case .transfer: transferSection
-                        case .proxies: proxiesSection
-                        case .security: securitySection
-                        case .shortcuts: shortcutsSection
-                        case .advanced: advancedSection
-                        case .about: aboutSection
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 19) {
+                            Text(selectedSection.title)
+                                .font(.system(size: 24, weight: .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            switch selectedSection {
+                            case .general: generalSection
+                            case .appearance: appearanceSection
+                            case .terminal: terminalSection
+                            case .commands: commandsSection
+                            case .transfer: transferSection
+                            case .proxies: proxiesSection
+                            case .security: securitySection
+                            case .shortcuts: shortcutsSection
+                            case .advanced: advancedSection
+                            case .about: aboutSection
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 29)
+                        .padding(.vertical, 24)
+                        .id("settings-top")
+                    }
+                    .onChange(of: scrollToTopRequest) { _ in
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("settings-top", anchor: .top)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 29)
-                    .padding(.vertical, 24)
                 }
                 .id(selectedSection)
                 .controlSize(.small)
@@ -95,11 +120,28 @@ struct SettingsView: View {
             )
             .environmentObject(app)
         }
+        .onAppear { applyPendingNavigation() }
+        .confirmationDialog(L("删除快捷命令？"),
+                            isPresented: Binding(get: { commandPendingDelete != nil },
+                                                 set: { if !$0 { commandPendingDelete = nil } }),
+                            presenting: commandPendingDelete) { command in
+            Button(L("删除"), role: .destructive) {
+                if commandDraft?.id == command.id { closeCommandEditor() }
+                app.deleteQuickCommand(command.id)
+                commandPendingDelete = nil
+            }
+            Button(L("取消"), role: .cancel) { commandPendingDelete = nil }
+        } message: { command in
+            Text(L("「%@」将从快捷命令中移除。", command.trimmedName))
+        }
     }
 
     private func header(onClose: @escaping () -> Void) -> some View {
         HStack(spacing: 9) {
-            Button(action: onClose) {
+            Button {
+                guard canReplaceCommandDraft() else { return }
+                onClose()
+            } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 11, weight: .semibold))
                     .frame(width: 28, height: 28)
@@ -107,7 +149,6 @@ struct SettingsView: View {
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.separator))
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
             .accessibilityLabel(Text(L("返回")))
             .help(L("返回"))
             Text(L("设置"))
@@ -126,10 +167,17 @@ struct SettingsView: View {
                     let selected = selectedSection == section
                     Button { selectedSection = section } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: section.symbol)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(selected ? Theme.accent : Theme.secondary)
-                                .frame(width: 17)
+                            Group {
+                                if section == .commands {
+                                    QuickCommandGlyph(size: 9.5,
+                                                      tint: selected ? Theme.accent : Theme.secondary)
+                                } else {
+                                    Image(systemName: section.symbol)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(selected ? Theme.accent : Theme.secondary)
+                                }
+                            }
+                            .frame(width: 17)
                             Text(section.title)
                                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
                         }
@@ -393,6 +441,397 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Quick commands
+
+    private var commandsSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if commandDraft != nil {
+                commandEditor
+            }
+            settingsGroup(L("命令模板")) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("%d 条命令", app.quickCommands.count))
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(L("在任意终端按 ⇧⌘K 唤出，选中后直接粘贴到当前终端，不会自动回车。"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    QuickCommandNewButton { beginNewCommand() }
+                }
+                .padding(.vertical, 9)
+
+                if app.quickCommands.isEmpty {
+                    commandEmptyCard
+                } else {
+                    VStack(spacing: 7) {
+                        ForEach(app.quickCommands) { command in
+                            commandCard(command)
+                        }
+                    }
+                    .padding(.vertical, 9)
+                }
+            }
+            note(L("快捷命令保存在本地目录库中；多行命令会原样粘贴，执行仍由你在终端里确认。"))
+        }
+    }
+
+    private var commandEmptyCard: some View {
+        HStack(spacing: 11) {
+            QuickCommandGlyphTile(size: 34, tint: Theme.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("还没有快捷命令"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(L("新建一条，之后按 ⇧⌘K 即可粘贴到当前终端。"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(Theme.fieldBackground.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.hairline.opacity(0.8), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+        }
+        .padding(.bottom, 10)
+    }
+
+    private func commandCard(_ command: QuickCommand) -> some View {
+        QuickCommandLibraryCard(command: command,
+                                isEditing: commandDraft?.id == command.id,
+                                isSaved: recentlySavedCommandID == command.id,
+                                onEdit: { beginEditCommand(command) },
+                                onDelete: { commandPendingDelete = command })
+    }
+
+    private var commandEditor: some View {
+        let isNew = commandIsNew
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                QuickCommandGlyphTile(size: 26, tint: Theme.accent, hovered: true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(isNew ? L("新建快捷命令") : L("编辑快捷命令"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(L("模板会原样粘贴到终端，不会自动回车"))
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(Theme.secondary)
+                }
+                Spacer(minLength: 0)
+                if commandDraftIsDirty {
+                    TechTag(text: L("未保存"), systemName: "circle.fill", tint: Theme.warning)
+                }
+                PaneIconButton(systemName: "xmark",
+                               help: L("关闭")) {
+                    requestCloseCommandEditor()
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(Theme.headerBackground.opacity(0.55))
+
+            Theme.separator.frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    commandField(L("名称")) {
+                        commandTextInput(L("例如：查看 Nginx 错误日志"),
+                                         text: commandBinding(\.name),
+                                         field: .name)
+                    }
+                    commandField(L("标签（逗号分隔）")) {
+                        commandTextInput(L("例如：日志, nginx"),
+                                         text: $commandTagsText,
+                                         field: .tags)
+                    }
+                }
+
+                if !parsedCommandTags.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(L("标签预览"))
+                            .font(TechFont.mono(8, .semibold))
+                            .foregroundStyle(Theme.secondary)
+                        ForEach(parsedCommandTags, id: \.self) { tag in
+                            TechTag(text: tag, tint: Theme.accent)
+                        }
+                    }
+                }
+
+                commandField(L("备注（可选）")) {
+                    commandTextInput(L("这条命令适合什么时候用"),
+                                     text: commandBinding(\.note),
+                                     field: .note)
+                }
+
+                commandField(L("命令内容")) {
+                    commandEditorHeader
+                        .padding(.bottom, 1)
+                    commandTextEditor
+                }
+
+                if let commandError {
+                    Text(commandError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.danger)
+                }
+
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    TechActionButton(title: L("取消"),
+                                     kind: .ghost,
+                                     height: 26) {
+                        requestCloseCommandEditor()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    TechActionButton(systemName: "checkmark",
+                                     title: L("保存"),
+                                     kind: .primary,
+                                     isEnabled: canSaveCommandDraft,
+                                     height: 26) {
+                        saveCommandDraft()
+                    }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help(L("保存（⌘↩）"))
+                }
+            }
+            .padding(14)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [Theme.cardTop, Theme.cardBottom],
+                                     startPoint: .top,
+                                     endPoint: .bottom))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(commandDraftIsDirty ? Theme.accent.opacity(0.38) : Theme.cardStroke,
+                              lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .shadow(color: Theme.shadow.opacity(0.35), radius: 5, y: 2)
+    }
+
+    private func commandField<Content: View>(_ title: String,
+                                             @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(TechFont.mono(8.5, .semibold))
+                .tracking(0.6)
+                .foregroundStyle(Theme.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func commandTextInput(_ placeholder: String,
+                                  text: Binding<String>,
+                                  field: CommandField) -> some View {
+        TextField(placeholder, text: text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12))
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(Theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(focusedCommandField == field ? Theme.accent.opacity(0.65) : Theme.separator.opacity(0.85),
+                                  lineWidth: focusedCommandField == field ? 1 : 0.7)
+            }
+            .focused($focusedCommandField, equals: field)
+    }
+
+    private var commandEditorHeader: some View {
+        HStack(spacing: 6) {
+            Text("SHELL")
+                .font(TechFont.mono(7.5, .semibold))
+                .tracking(1.0)
+                .foregroundStyle(Theme.secondary.opacity(0.7))
+            Text(L("%d 行", commandDraftLineCount))
+                .font(TechFont.mono(8.5))
+                .foregroundStyle(Theme.secondary)
+            Spacer(minLength: 0)
+            Text(L("不会自动回车"))
+                .font(.system(size: 9.5))
+                .foregroundStyle(Theme.secondary)
+            SearchShortcutHint(keys: "⌘↩", title: L("保存"))
+        }
+    }
+
+    private var commandTextEditor: some View {
+        ZStack(alignment: .topLeading) {
+            CommandTextEditor(text: commandBinding(\.command)) { focused in
+                commandBodyFocused = focused
+            }
+            if commandDraft?.command.isEmpty ?? true {
+                Text(L("输入要粘贴到终端的命令…"))
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Theme.secondary.opacity(0.7))
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(height: 132)
+        .background(Theme.fieldBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(commandBodyFocused ? Theme.accent.opacity(0.55) : Theme.separator.opacity(0.85),
+                              lineWidth: commandBodyFocused ? 1 : 0.7)
+        }
+    }
+
+    private var parsedCommandTags: [String] {
+        QuickCommand.normalizedTags(commandTagsText)
+    }
+
+    private var commandDraftLineCount: Int {
+        guard let command = commandDraft?.command, !command.isEmpty else { return 0 }
+        return command.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
+    private var canSaveCommandDraft: Bool {
+        guard let commandDraft else { return false }
+        return !commandDraft.trimmedName.isEmpty
+            && !commandDraft.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var commandDraftIsDirty: Bool {
+        guard let draft = commandDraft else { return false }
+        return commandDraftIsDirty(draft)
+    }
+
+    private func commandDraftIsDirty(_ draft: QuickCommand) -> Bool {
+        let tags = QuickCommand.normalizedTags(commandTagsText)
+        if let original = commandOriginal {
+            return draft.name != original.name
+                || draft.command != original.command
+                || draft.note != original.note
+                || tags != original.tags
+        }
+        return !draft.trimmedName.isEmpty
+            || !draft.command.isEmpty
+            || !draft.note.isEmpty
+            || !tags.isEmpty
+    }
+
+    private func commandBinding(_ keyPath: WritableKeyPath<QuickCommand, String>) -> Binding<String> {
+        Binding(
+            get: { commandDraft?[keyPath: keyPath] ?? "" },
+            set: { value in
+                guard var draft = commandDraft else { return }
+                draft[keyPath: keyPath] = value
+                commandDraft = draft
+                commandError = nil
+            }
+        )
+    }
+
+    private func focusCommandField(_ field: CommandField) {
+        DispatchQueue.main.async { focusedCommandField = field }
+    }
+
+    private func beginNewCommand() {
+        guard canReplaceCommandDraft() else { return }
+        selectedSection = .commands
+        commandDraft = QuickCommand(name: "", command: "")
+        commandOriginal = nil
+        commandTagsText = ""
+        commandIsNew = true
+        commandError = nil
+        scrollToTopRequest += 1
+        focusCommandField(.name)
+    }
+
+    private func beginEditCommand(_ command: QuickCommand) {
+        if commandDraft?.id == command.id, !commandIsNew {
+            scrollToTopRequest += 1
+            focusCommandField(.name)
+            return
+        }
+        guard canReplaceCommandDraft() else { return }
+        selectedSection = .commands
+        commandDraft = command
+        commandOriginal = command
+        commandTagsText = command.tags.joined(separator: ", ")
+        commandIsNew = false
+        commandError = nil
+        scrollToTopRequest += 1
+        focusCommandField(.name)
+    }
+
+    private func requestCloseCommandEditor() {
+        guard canReplaceCommandDraft() else { return }
+        closeCommandEditor()
+    }
+
+    private func canReplaceCommandDraft() -> Bool {
+        guard let draft = commandDraft, commandDraftIsDirty(draft) else { return true }
+        let alert = NSAlert()
+        alert.messageText = L("放弃未保存的修改？")
+        alert.informativeText = L("快捷命令的修改还没有保存。")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: L("继续编辑"))
+        alert.addButton(withTitle: L("放弃修改"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func closeCommandEditor() {
+        commandDraft = nil
+        commandOriginal = nil
+        commandTagsText = ""
+        commandError = nil
+        focusedCommandField = nil
+        commandBodyFocused = false
+    }
+
+    private func saveCommandDraft() {
+        guard var draft = commandDraft else { return }
+        draft.tags = QuickCommand.normalizedTags(commandTagsText)
+        if draft.trimmedName.isEmpty {
+            commandError = L("请填写名称")
+            return
+        }
+        if draft.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            commandError = L("请填写命令内容")
+            return
+        }
+        if app.saveQuickCommand(draft, isNew: commandIsNew) {
+            let savedID = draft.id
+            closeCommandEditor()
+            flashSaved(savedID)
+        }
+    }
+
+    private func flashSaved(_ id: UUID) {
+        withAnimation(.easeOut(duration: 0.12)) { recentlySavedCommandID = id }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            if recentlySavedCommandID == id {
+                withAnimation(.easeOut(duration: 0.2)) { recentlySavedCommandID = nil }
+            }
+        }
+    }
+
+    /// The palette can ask settings to open directly on a command (⌘E) or on
+    /// the blank editor (⌘N).
+    private func applyPendingNavigation() {
+        if let raw = app.pendingSettingsSection {
+            app.pendingSettingsSection = nil
+            if let section = SettingsSection(rawValue: raw) { selectedSection = section }
+        }
+        if let id = app.pendingQuickCommandID {
+            app.pendingQuickCommandID = nil
+            if let command = app.quickCommand(id: id) {
+                beginEditCommand(command)
+            }
+        }
+        if app.pendingQuickCommandCreate {
+            app.pendingQuickCommandCreate = false
+            beginNewCommand()
+        }
+    }
+
     // MARK: - Transfer
 
     private var transferSection: some View {
@@ -548,6 +987,7 @@ struct SettingsView: View {
             (L("切换标签 1–9"), "⌘1 … ⌘9"),
             (L("增/减字号"), "⌘+ / ⌘-"),
             (L("快速打开"), "⌘K"),
+            (L("快捷命令"), "⇧⌘K"),
             (L("传输中心"), "⇧⌘J"),
             (L("新建主机"), "⌘N"),
             (L("新建分组"), "⇧⌘N"),
@@ -714,3 +1154,240 @@ struct SettingsView: View {
     }
 }
 
+/// One card in Settings → 快捷命令. The whole card is the edit target and
+/// the trailing menu contains the rarer destructive action.
+private struct QuickCommandLibraryCard: View {
+    let command: QuickCommand
+    let isEditing: Bool
+    let isSaved: Bool
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @ViewState private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Button(action: onEdit) {
+                HStack(spacing: 10) {
+                    QuickCommandGlyphTile(size: 32,
+                                          tint: Theme.accent,
+                                          hovered: isEditing || hovering)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text(command.trimmedName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .lineLimit(1)
+                            ForEach(command.tags.prefix(3), id: \.self) { tag in
+                                TechTag(text: tag, maxCharacters: 16)
+                            }
+                            if isSaved {
+                                TechTag(text: L("已保存"), systemName: "checkmark", tint: Theme.success)
+                            }
+                        }
+                        HStack(spacing: 5) {
+                            Text("$")
+                                .font(TechFont.mono(9, .semibold))
+                                .foregroundStyle(Theme.accent.opacity(isEditing || hovering ? 1 : 0.65))
+                            Text(command.previewLine)
+                                .font(TechFont.mono(10))
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if command.useCount > 0 {
+                        Text("×\(command.useCount)")
+                            .font(TechFont.mono(8.5, .medium))
+                            .foregroundStyle(Theme.secondary.opacity(0.75))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(L("编辑快捷命令"))
+
+            QuickCommandRowMenu(onEdit: onEdit, onDelete: onDelete)
+                .opacity(hovering || isEditing ? 1 : 0.62)
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LinearGradient(colors: [Theme.cardTop, Theme.cardBottom],
+                                     startPoint: .top,
+                                     endPoint: .bottom))
+        }
+        .overlay(alignment: .leading) {
+            if hovering || isEditing {
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(Theme.accent)
+                    .frame(width: 2.5, height: 22)
+                    .padding(.leading, 2)
+            }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isEditing ? Theme.accent.opacity(0.46)
+                                        : (hovering ? Theme.accent.opacity(0.24) : Theme.hairline.opacity(0.85)),
+                              lineWidth: isEditing ? 1 : 0.8)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .shadow(color: Theme.shadow.opacity(hovering ? 0.45 : 0.2),
+                radius: hovering ? 5 : 2, y: 1)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.1)) { hovering = inside }
+        }
+    }
+}
+
+private struct QuickCommandRowMenu: View {
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @ViewState private var hovering = false
+
+    var body: some View {
+        Menu {
+            Button(L("编辑"), action: onEdit)
+            Divider()
+            Button(L("删除"), role: .destructive, action: onDelete)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(hovering ? Theme.accent : Theme.secondary)
+                .frame(width: 24, height: 24)
+                .background(hovering ? Theme.rowHover : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.1)) { hovering = inside }
+        }
+        .help(L("更多操作"))
+        .accessibilityLabel(L("更多操作"))
+    }
+}
+
+/// AppKit-backed command editor.
+///
+/// SwiftUI's TextEditor always shows the enclosing NSScrollView's scroller on
+/// macOS, even for a one-line template, which put a bright bar inside the
+/// command card. A minimal NSTextView keeps the same editing behaviour
+/// (selection, undo, IME) while owning the scroller and the focus callback.
+private struct QuickCommandNewButton: View {
+    let action: () -> Void
+
+    @ViewState private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(L("新建"))
+                    .font(TechFont.mono(9.5, .semibold))
+            }
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(Theme.accent.opacity(hovering ? 0.16 : 0.10),
+                        in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .strokeBorder(Theme.accent.opacity(hovering ? 0.48 : 0.28), lineWidth: 0.8)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.1)) { hovering = inside }
+        }
+        .help(L("新建快捷命令"))
+    }
+}
+
+private struct CommandTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    var onFocusChange: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.verticalScrollElasticity = .automatic
+        scroll.horizontalScrollElasticity = .none
+        scroll.focusRingType = .none
+
+        let textView = NSTextView(frame: scroll.contentView.bounds)
+        textView.delegate = context.coordinator
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.focusRingType = .none
+        textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        textView.textColor = .labelColor
+        textView.insertionPointColor = .controlAccentColor
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.usesFindBar = false
+        textView.textContainerInset = NSSize(width: 6, height: 7)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                  height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(width: max(scroll.contentSize.width, 480),
+                                                       height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.string = text
+        scroll.documentView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scroll.documentView as? NSTextView else { return }
+        if textView.string != text {
+            textView.string = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: CommandTextEditor
+
+        init(_ parent: CommandTextEditor) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+        }
+
+        func textDidBeginEditing(_ notification: Notification) {
+            parent.onFocusChange(true)
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            parent.onFocusChange(false)
+        }
+    }
+}

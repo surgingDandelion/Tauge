@@ -415,7 +415,7 @@ struct TechIconTile: View {
     var hovered: Bool = false
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                 .fill(LinearGradient(colors: [tint.opacity(hovered ? 0.26 : 0.18),
                                               tint.opacity(hovered ? 0.15 : 0.10)],
@@ -426,13 +426,16 @@ struct TechIconTile: View {
             Image(systemName: systemName)
                 .font(.system(size: size * 0.42, weight: .medium))
                 .foregroundStyle(tint)
+        }
+        .frame(width: size, height: size)
+        .overlay(alignment: .topTrailing) {
             Rectangle()
                 .fill(tint.opacity(hovered ? 0.9 : 0.5))
                 .frame(width: 4, height: 1)
                 .padding(.top, 3)
                 .padding(.trailing, 4)
+                .allowsHitTesting(false)
         }
-        .frame(width: size, height: size)
     }
 }
 

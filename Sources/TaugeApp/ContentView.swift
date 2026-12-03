@@ -22,6 +22,11 @@ struct ContentView: View {
                     .environmentObject(app)
                     .transition(.opacity)
             }
+            if app.showingQuickCommands {
+                QuickCommandsView()
+                    .environmentObject(app)
+                    .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+            }
         }
         // SwiftUI only presents one sheet per view, so every dialog funnels
         // through a single presenter; set(nil) routes to the matching cancel.
@@ -114,6 +119,7 @@ struct ContentView: View {
                 app.showingSettings = false
                 app.showingTransferCenter = false
                 app.showingCommandPalette = false
+                app.showingQuickCommands = false
                 app.showingBoardCreate = false
                 app.boardNamePrompt = nil
                 app.showingNewSFTPTab = false
@@ -223,6 +229,7 @@ private struct AppChromeHeader: View {
             Button(L("从 Termius 导入…")) { app.beginTermiusImport() }
             Divider()
             Button(L("快速打开…")) { app.showQuickOpen() }
+            Button(L("快捷命令…")) { app.showQuickCommands() }
             Button(L("传输中心")) { app.showingTransferCenter = true }
         } label: {
             Image(systemName: "ellipsis")

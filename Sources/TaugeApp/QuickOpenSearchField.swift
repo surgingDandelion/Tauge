@@ -10,10 +10,11 @@ struct QuickOpenSearchField: NSViewRepresentable {
     let onKeyDown: (NSEvent) -> Bool
     var requiresActiveEditor = false
     var focusRequest = 0
+    var placeholder: String?
 
     func makeNSView(context: Context) -> SearchInput {
         let field = SearchInput(frame: .zero)
-        field.placeholderString = L("搜索主机、工作区或命令")
+        field.placeholderString = placeholder ?? L("搜索主机、工作区或命令")
         field.font = .systemFont(ofSize: 15)
         field.isBordered = false
         field.drawsBackground = false
@@ -26,6 +27,7 @@ struct QuickOpenSearchField: NSViewRepresentable {
     func updateNSView(_ field: SearchInput, context: Context) {
         field.onChange = onChange
         field.onKeyDown = onKeyDown
+        field.placeholderString = placeholder ?? L("搜索主机、工作区或命令")
         field.requiresActiveEditor = requiresActiveEditor
         field.updateFocusRequest(focusRequest)
         let editor = field.currentEditor() as? NSTextView

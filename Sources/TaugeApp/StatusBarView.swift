@@ -72,6 +72,29 @@ struct StatusBarView: View {
                 .buttonStyle(.plain)
             }
             Button {
+                app.showQuickCommands()
+            } label: {
+                HStack(spacing: 4) {
+                    Text("⇧⌘K")
+                        .font(TechFont.mono(8, .semibold))
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(Theme.tagBackground)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .strokeBorder(Theme.hairline.opacity(0.7), lineWidth: 0.6)
+                        )
+                    Text(L("快捷命令"))
+                        .font(TechFont.mono(9.5))
+                        .foregroundStyle(Theme.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .help(L("快捷命令…"))
+            Button {
                 app.showQuickOpen()
             } label: {
                 HStack(spacing: 4) {
