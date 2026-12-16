@@ -234,6 +234,21 @@ struct SettingsView: View {
                 toggleRow(L("自动重连"), detail: L("网络中断后指数退避重连"), isOn: binding(\.autoReconnect))
                 toggleRow(L("恢复上次目录"), detail: L("每个终端标签和工作区窗格分别记住自己的目录，互不影响。"),
                           isOn: binding(\.restoreLastDirectory))
+                toggleRow(L("长命令通知"), detail: L("命令在后台运行超过阈值后，完成时发送系统通知。"),
+                          isOn: notificationsBinding)
+                row(L("通知阈值")) {
+                    Picker(L("通知阈值"), selection: binding(\.notificationThresholdSeconds)) {
+                        Text(L("5 秒")).tag(5)
+                        Text(L("10 秒")).tag(10)
+                        Text(L("30 秒")).tag(30)
+                        Text(L("60 秒")).tag(60)
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .disabled(!app.settings.commandNotifications)
+                }
+                toggleRow(L("粘性命令条"), detail: L("向上滚动查看历史输出时，在终端顶部固定当前命令。"),
+                          isOn: binding(\.stickyCommandHeader))
             }
             settingsGroup(L("更新与集成")) {
                 toggleRow(L("自动检查更新"), detail: L("每天检查一次 GitHub 发布"), isOn: binding(\.automaticallyChecksForUpdates))
@@ -570,6 +585,31 @@ struct SettingsView: View {
                     commandTextEditor
                 }
 
+                if !commandParameters.isEmpty {
+                    commandField(L("参数")) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(commandParameters) { parameter in
+                                HStack(spacing: 8) {
+                                    Text("{{\(parameter.name)}}")
+                                        .font(TechFont.mono(10, .semibold))
+                                        .foregroundStyle(Theme.accent)
+                                        .frame(width: 118, alignment: .leading)
+                                        .lineLimit(1)
+                                    commandTextInput(L("默认值（可选）"),
+                                                     text: parameterBinding(parameter, \.defaultValue),
+                                                     field: .name)
+                                    commandTextInput(L("枚举选项（逗号分隔，可选）"),
+                                                     text: parameterOptionsBinding(parameter),
+                                                     field: .tags)
+                                }
+                            }
+                            Text(L("在命令里用双花括号包住参数名，粘贴前会提示填写；枚举选项用逗号分隔。"))
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.secondary)
+                        }
+                    }
+                }
+
                 if let commandError {
                     Text(commandError)
                         .font(.system(size: 11))
@@ -681,6 +721,49 @@ struct SettingsView: View {
         }
     }
 
+    private var commandParameters: [QuickCommandParameter] {
+        let draft = commandDraft
+        return QuickCommand.syncedParameters(existing: draft?.parameters ?? [], command: draft?.command ?? "")
+    }
+
+    private func parameterBinding(_ parameter: QuickCommandParameter,
+                                  _ keyPath: WritableKeyPath<QuickCommandParameter, String>) -> Binding<String> {
+        Binding(
+            get: { commandParameters.first { $0.name == parameter.name }?[keyPath: keyPath] ?? parameter[keyPath: keyPath] },
+            set: { value in
+                guard var draft = commandDraft else { return }
+                var list = QuickCommand.syncedParameters(existing: draft.parameters, command: draft.command)
+                guard let index = list.firstIndex(where: { $0.name == parameter.name }) else { return }
+                list[index][keyPath: keyPath] = value
+                draft.parameters = list
+                commandDraft = draft
+                commandError = nil
+            }
+        )
+    }
+
+    private func parameterOptionsBinding(_ parameter: QuickCommandParameter) -> Binding<String> {
+        Binding(
+            get: { commandParameters.first { $0.name == parameter.name }?.options.joined(separator: ", ") ?? "" },
+            set: { value in
+                guard var draft = commandDraft else { return }
+                var list = QuickCommand.syncedParameters(existing: draft.parameters, command: draft.command)
+                guard let index = list.firstIndex(where: { $0.name == parameter.name }) else { return }
+                var seen = Set<String>()
+                var options: [String] = []
+                for raw in value.split(whereSeparator: { $0 == "," || $0 == "，" || $0.isNewline }) {
+                    let option = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !option.isEmpty, seen.insert(option).inserted else { continue }
+                    options.append(option)
+                }
+                list[index].options = options
+                draft.parameters = list
+                commandDraft = draft
+                commandError = nil
+            }
+        )
+    }
+
     private var parsedCommandTags: [String] {
         QuickCommand.normalizedTags(commandTagsText)
     }
@@ -708,11 +791,13 @@ struct SettingsView: View {
                 || draft.command != original.command
                 || draft.note != original.note
                 || tags != original.tags
+                || QuickCommand.syncedParameters(existing: draft.parameters, command: draft.command) != original.parameters
         }
         return !draft.trimmedName.isEmpty
             || !draft.command.isEmpty
             || !draft.note.isEmpty
             || !tags.isEmpty
+            || !QuickCommand.parameterNames(in: draft.command).isEmpty
     }
 
     private func commandBinding(_ keyPath: WritableKeyPath<QuickCommand, String>) -> Binding<String> {
@@ -788,6 +873,7 @@ struct SettingsView: View {
     private func saveCommandDraft() {
         guard var draft = commandDraft else { return }
         draft.tags = QuickCommand.normalizedTags(commandTagsText)
+        draft.parameters = QuickCommand.syncedParameters(existing: draft.parameters, command: draft.command)
         if draft.trimmedName.isEmpty {
             commandError = L("请填写名称")
             return
@@ -1079,6 +1165,20 @@ struct SettingsView: View {
         } catch {
             cliInstallMessage = error.localizedDescription
         }
+    }
+
+    /// Turning notifications on asks for system permission right away, so the
+    /// first long command that finishes in the background is not lost.
+    private var notificationsBinding: Binding<Bool> {
+        Binding(
+            get: { app.settings.commandNotifications },
+            set: { newValue in
+                var updated = app.settings
+                updated.commandNotifications = newValue
+                app.updateSettings(updated)
+                if newValue { NotificationService.shared.requestAuthorization() }
+            }
+        )
     }
 
     private func binding<Value>(_ keyPath: WritableKeyPath<AppSettings, Value>) -> Binding<Value> {

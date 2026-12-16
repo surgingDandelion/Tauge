@@ -459,8 +459,29 @@ private func checkTerminalDirectoryReporting(shell: String) throws {
         try wait(output, for: "initial directory and existing prompt hook") {
             reports(home, in: $0) && $0.contains(promptMarker)
         }
+        expect(output.text.contains("\u{1B}]133;A"), "prompt start marker is emitted")
+        expect(output.text.contains("\u{1B}]133;D;"), "prompt end marker is emitted")
         process.write(Data("cd \(quote(directory.path))\n".utf8))
         try wait(output, for: "updated directory after cd") { reports(directory, in: $0) }
+        var scanner = TerminalOSCScanner()
+        let events = scanner.feed(Data(output.text.utf8))
+        let started = events.compactMap { event -> String? in
+            if case .commandStarted(let command) = event { return command ?? "" }
+            return nil
+        }
+        expect(started.contains { $0.hasPrefix("cd ") }, "the cd command text is reported")
+        expect(events.contains(.commandFinished(exitCode: 0)), "cd finished with exit code 0")
+
+        // A failing command must report its exit code, not just "finished".
+        process.write(Data("false\n".utf8))
+        try wait(output, for: "failed command marker") { $0.contains("\u{1B}]133;D;1") }
+        var failureScanner = TerminalOSCScanner()
+        let failureEvents = failureScanner.feed(Data(output.text.utf8))
+        expect(failureEvents.contains(.commandFinished(exitCode: 1)), "a failing command reports exit code 1")
+        expect(failureEvents.contains { event in
+            if case .commandStarted(let command) = event { return command == "false" }
+            return false
+        }, "the failing command text is reported")
     }
 
     do {
@@ -473,6 +494,7 @@ private func checkTerminalDirectoryReporting(shell: String) throws {
     defer { ordinary.terminate() }
     try wait(output, for: "ordinary login prompt") { $0.contains(promptMarker) }
     expect(!output.text.contains("\u{1B}]7;"), "the ordinary login shell does not inherit shell integration")
+    expect(!output.text.contains("\u{1B}]133;"), "the ordinary login shell does not inherit command markers")
     expectEqual(try String(contentsOf: startupFile, encoding: .utf8), profile, "the user's startup file is unchanged")
     expectEqual(try fileManager.contentsOfDirectory(atPath: scratch.path), [], "the integration removes its temporary files")
 }

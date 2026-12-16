@@ -31,7 +31,15 @@ final class MainWindowChrome: ObservableObject {
         refresh(window)
     }
 
-    func close() { window?.performClose(nil) }
+    func close() {
+        // Closing the main window quits Tauge: let the app ask first when
+        // running work would be lost.
+        if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.requestCloseMainWindow()
+        } else {
+            window?.performClose(nil)
+        }
+    }
 
     func minimize() { window?.performMiniaturize(nil) }
 

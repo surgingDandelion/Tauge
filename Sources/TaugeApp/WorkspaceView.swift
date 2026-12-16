@@ -289,6 +289,7 @@ struct TabChipView: View {
                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                         .lineLimit(1)
                         .frame(maxWidth: 145, alignment: .leading)
+                    commandIndicator
                 }
                 .padding(.leading, 7)
                 .frame(height: 30)
@@ -326,6 +327,23 @@ struct TabChipView: View {
     private var identityTint: Color? {
         let host = app.host(id: tab.hostID) ?? tab.host
         return Color(hex: app.resolvedColorHex(for: host))
+    }
+
+    /// Command state from the remote shell: a running command, or the last one
+    /// failing. Nothing is drawn for idle and successful sessions.
+    @ViewBuilder
+    private var commandIndicator: some View {
+        if tab.isCommandRunning {
+            Circle()
+                .fill(Theme.accent)
+                .frame(width: 5, height: 5)
+                .help(L("命令运行中"))
+        } else if let code = tab.lastExitCode, code != 0 {
+            Circle()
+                .fill(Theme.danger)
+                .frame(width: 5, height: 5)
+                .help(L("上次命令失败（退出码 %d）", code))
+        }
     }
 
     private var connectionIndicator: Color? {
@@ -508,6 +526,14 @@ struct TerminalPane: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(Color(nsColor: TerminalPalette.background))
+
+            // The find bar owns the top edge while it is open.
+            if app.settings.stickyCommandHeader, !showsFindBar {
+                TerminalStickyHeader(tab: tab)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 6)
+                    .frame(maxWidth: .infinity, alignment: .top)
+            }
 
             if showsFindBar {
                 findBar

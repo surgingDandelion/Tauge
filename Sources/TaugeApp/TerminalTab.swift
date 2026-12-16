@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import TaugeKit
 
@@ -32,6 +33,18 @@ enum TabKind: String, Codable, Sendable {
     case sftp
 }
 
+/// One finished command in the scrollback, anchored by scroll-invariant buffer
+/// rows so the sticky header can find the command under the viewport.
+struct TerminalCommandBlock: Identifiable, Equatable {
+    let id: UUID
+    var command: String
+    var startRow: Int
+    var endRow: Int
+    var exitCode: Int?
+    var duration: TimeInterval?
+    var finishedAt: Date
+}
+
 /// One terminal tab: owns its SSH connection, terminal channel, SFTP client and
 /// the two browser panes. Tabs are created instantly and connect in the
 /// background so the UI never blocks on the network.
@@ -57,6 +70,23 @@ final class TerminalTab: ObservableObject, Identifiable {
     @Published var reportFingerprint = false
     @Published private(set) var terminalDirectory: String?
     var onTerminalDirectoryChange: ((String) -> Void)?
+    /// Command lifecycle fed by OSC 133 markers from the remote shell.
+    @Published private(set) var isCommandRunning = false
+    @Published private(set) var runningCommand: String?
+    @Published private(set) var lastCommand: String?
+    @Published private(set) var lastExitCode: Int?
+    @Published private(set) var lastCommandDuration: TimeInterval?
+    @Published private(set) var lastCommandFinishedAt: Date?
+    @Published private(set) var lastCommandOutput = ""
+    @Published private(set) var commandBlocks: [TerminalCommandBlock] = []
+    /// Command block under the viewport, refreshed on scroll (sticky header).
+    @Published private(set) var stickyBlock: TerminalCommandBlock?
+    /// Scroll position reported by SwiftTerm (1 = bottom, 0 = top).
+    @Published var terminalScrollPosition: Double = 1
+    private var commandStartedAt: Date?
+    private var runningBlockStartRow: Int?
+    private var runningOutputStartRow: Int?
+    private var lastPromptRow: Int?
 
     let bridge = TerminalBridge()
     /// Primary remote pane (the tab's own host). Extra panes let one local
@@ -120,6 +150,12 @@ final class TerminalTab: ObservableObject, Identifiable {
             self.onTerminalDirectoryChange?(directory)
         }
         bridge.onBackgroundReply = { [weak self] data in self?.write(data) }
+        bridge.onOSCEvent = { [weak self] event in self?.handleOSCEvent(event) }
+        bridge.onScrollPosition = { [weak self] position in
+            guard let self else { return }
+            if self.terminalScrollPosition != position { self.terminalScrollPosition = position }
+            self.updateStickyBlock()
+        }
     }
 
     /// Tab-strip label: exactly the name the user gave the host. Nothing else is
@@ -145,6 +181,135 @@ final class TerminalTab: ObservableObject, Identifiable {
     func receive(_ data: Data) {
         bridge.feed(data)
         logger?.append(data)
+    }
+
+    // MARK: - Command lifecycle (OSC 133 / notifications)
+
+    func handleOSCEvent(_ event: TerminalOSCEvent) {
+        guard !isClosing, kind == .terminal else { return }
+        switch event {
+        case .promptStarted:
+            lastPromptRow = bridge.currentCursorPosition()?.row
+        case .commandStarted(let command):
+            let cleaned = command?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = (cleaned?.isEmpty ?? true) ? nil : cleaned
+            isCommandRunning = true
+            runningCommand = text
+            commandStartedAt = Date()
+            let cursor = bridge.currentCursorPosition()
+            runningBlockStartRow = lastPromptRow ?? cursor?.row
+            // After the echoed newline the cursor sits on the first output row;
+            // when the command line did not end with one, output starts below it.
+            runningOutputStartRow = cursor.map { $0.column == 0 ? $0.row : $0.row + 1 }
+        case .commandFinished(let exitCode):
+            finishCommand(exitCode: exitCode)
+        case .notification(let title, let body):
+            guard AppState.shared.settings.commandNotifications else { return }
+            let hostName = TerminalTab.label(for: host)
+            let finalTitle = title.isEmpty ? hostName : title
+            let finalBody = body.isEmpty ? hostName : body
+            NotificationService.shared.send(title: finalTitle, body: finalBody, tabID: id)
+        }
+    }
+
+    private func finishCommand(exitCode: Int?) {
+        guard isCommandRunning else { return }
+        let finishedAt = Date()
+        let startedAt = commandStartedAt ?? finishedAt
+        let duration = max(0, finishedAt.timeIntervalSince(startedAt))
+        let finishedCommand = runningCommand ?? ""
+        let (output, endRow) = bridge.extractOutput(fromRow: runningOutputStartRow ?? runningBlockStartRow ?? 0)
+        let startRow = runningBlockStartRow ?? endRow
+        let block = TerminalCommandBlock(id: UUID(),
+                                         command: finishedCommand,
+                                         startRow: startRow,
+                                         endRow: max(endRow, startRow),
+                                         exitCode: exitCode,
+                                         duration: duration,
+                                         finishedAt: finishedAt)
+        commandBlocks.append(block)
+        if commandBlocks.count > 100 {
+            commandBlocks.removeFirst(commandBlocks.count - 100)
+        }
+        if !finishedCommand.isEmpty { lastCommand = finishedCommand }
+        lastExitCode = exitCode
+        lastCommandDuration = duration
+        lastCommandFinishedAt = finishedAt
+        lastCommandOutput = output
+        isCommandRunning = false
+        runningCommand = nil
+        commandStartedAt = nil
+        runningBlockStartRow = nil
+        runningOutputStartRow = nil
+        lastPromptRow = nil
+        updateStickyBlock()
+        notifyIfNeeded(duration: duration, exitCode: exitCode, command: finishedCommand)
+    }
+
+    /// Drops command state that can no longer complete (the shell went away
+    /// before printing a prompt, e.g. logout or a dropped connection).
+    func resetCommandState() {
+        isCommandRunning = false
+        runningCommand = nil
+        commandStartedAt = nil
+        runningBlockStartRow = nil
+        runningOutputStartRow = nil
+        lastPromptRow = nil
+        commandBlocks.removeAll()
+        stickyBlock = nil
+        lastCommandOutput = ""
+        terminalScrollPosition = 1
+    }
+
+    private func notifyIfNeeded(duration: TimeInterval, exitCode: Int?, command: String) {
+        let settings = AppState.shared.settings
+        guard settings.commandNotifications else { return }
+        guard !NSApp.isActive else { return }
+        guard duration >= Double(max(1, settings.notificationThresholdSeconds)) else { return }
+        let hostName = TerminalTab.label(for: host)
+        let failed = (exitCode ?? 0) != 0
+        let title = failed ? L("%@ · 命令失败", hostName) : L("%@ · 命令完成", hostName)
+        var body = command.isEmpty ? L("远程命令") : command
+        if body.count > 140 { body = String(body.prefix(137)) + "…" }
+        if let exitCode, exitCode != 0 {
+            body += " · " + L("退出码 %d", exitCode)
+        }
+        body += " · " + L("耗时 %@", Self.formatDuration(duration))
+        NotificationService.shared.send(title: title, body: body, tabID: id)
+    }
+
+    static func formatDuration(_ duration: TimeInterval) -> String {
+        if duration < 60 { return String(format: "%.0f s", duration) }
+        let minutes = Int(duration) / 60
+        let seconds = Int(duration) % 60
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+
+    /// The command block under the current viewport, used by the sticky header.
+    private func block(underViewportTop topRow: Int?) -> TerminalCommandBlock? {
+        guard !commandBlocks.isEmpty else { return nil }
+        guard let topRow else { return commandBlocks.last }
+        if let containing = commandBlocks.last(where: { $0.startRow <= topRow && topRow <= $0.endRow + 1 }) {
+            return containing
+        }
+        if let previous = commandBlocks.last(where: { $0.startRow <= topRow }) {
+            return previous
+        }
+        return commandBlocks.first
+    }
+
+    private func updateStickyBlock() {
+        let next = block(underViewportTop: bridge.viewportTopRow())
+        guard next?.id != stickyBlock?.id else { return }
+        stickyBlock = next
+    }
+
+    func jumpToCommand(_ block: TerminalCommandBlock) {
+        bridge.scroll(toAbsoluteRow: max(0, block.startRow - 1))
+    }
+
+    func jumpToShellBottom() {
+        bridge.scrollToBottom()
     }
 
     /// The size the terminal view last asked for.
@@ -179,6 +344,7 @@ final class TerminalTab: ObservableObject, Identifiable {
         self.connectedAt = Date()
         self.reconnectAttempt = 0
         self.connectionState = .connected
+        resetCommandState()
     }
 
     /// Connection for a tab with no shell: keeps the client, skips the
@@ -223,11 +389,13 @@ final class TerminalTab: ObservableObject, Identifiable {
     func markDisconnected(_ reason: String) {
         connectionState = .disconnected(reason)
         terminalSession = nil
+        resetCommandState()
     }
 
     func markFailed(_ message: String) {
         connectionState = .failed(message)
         terminalSession = nil
+        resetCommandState()
     }
 
     /// Sends a startup command once the shell prompt has had a moment to

@@ -13,6 +13,10 @@ final class TerminalBridge: TerminalViewDelegate {
     var onResize: ((Int, Int) -> Void)?
     var onDirectoryChange: ((String) -> Void)?
     var onBackgroundReply: ((Data) -> Void)?
+    var onOSCEvent: ((TerminalOSCEvent) -> Void)?
+    var onScrollPosition: ((Double) -> Void)?
+    private var oscScanner = TerminalOSCScanner()
+    private static let maxCopiedOutputRows = 5000
 
     /// Focus and search only target a mounted view, not an offscreen emulator.
     var view: TaugeTerminalView? {
@@ -66,7 +70,13 @@ final class TerminalBridge: TerminalViewDelegate {
 
     func feed(_ data: Data) {
         guard !data.isEmpty else { return }
+        let events = oscScanner.feed(data)
         terminal?.feed(byteArray: ArraySlice(data))
+        // Events are delivered after the chunk is in the emulator so buffer
+        // queries (cursor row, command output) see everything up to the marker.
+        for event in events {
+            onOSCEvent?(event)
+        }
     }
 
     func close() {
@@ -111,8 +121,79 @@ final class TerminalBridge: TerminalViewDelegate {
         }
     }
 
-    func scrolled(source: TerminalView, position: Double) {}
+    func scrolled(source: TerminalView, position: Double) {
+        onScrollPosition?(position)
+    }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+
+    // MARK: - Command lifecycle helpers
+
+    /// Scroll-invariant cursor position, used to anchor a command's output
+    /// inside the retained buffer.
+    func currentCursorPosition() -> (row: Int, column: Int)? {
+        guard let terminal else { return nil }
+        guard let snapshot = terminal.terminalContentSnapshot(region: .rows(0..<0)) else { return nil }
+        return (snapshot.cursorRow, snapshot.cursorColumn)
+    }
+
+    /// Scroll-invariant row of the first row currently visible in the viewport.
+    /// Cheap on purpose: it is refreshed on every scroll event.
+    func viewportTopRow() -> Int? {
+        guard let terminal else { return nil }
+        guard let bounds = terminal.terminalContentSnapshot(region: .rows(0..<0)) else { return nil }
+        let linesTop = bounds.capturedRange.lowerBound
+        let maxScrollback = max(0, bounds.liveTopRow - linesTop)
+        guard maxScrollback > 0 else { return linesTop }
+        let position = min(max(terminal.scrollPosition, 0), 1)
+        return linesTop + Int((position * Double(maxScrollback)).rounded())
+    }
+
+    /// Copies the rows achieved since `startRow` (inclusive) as plain text.
+    /// Soft-wrapped continuations are joined back into their logical line and
+    /// trailing blank rows are dropped.
+    func extractOutput(fromRow startRow: Int) -> (text: String, endRow: Int) {
+        guard let terminal else { return ("", startRow) }
+        guard let live = terminal.terminalContentSnapshot(region: .rows(0..<0)) else {
+            return ("", startRow)
+        }
+        let endRow = live.cursorRow
+        guard endRow >= startRow else { return ("", endRow) }
+        // Copying the whole retained buffer on the main actor would stall the UI
+        // after a huge output; the most recent rows are what the copy action and
+        // the sticky bar need.
+        let firstRow = max(startRow, endRow - Self.maxCopiedOutputRows + 1)
+        guard let snapshot = terminal.terminalContentSnapshot(region: .rows(firstRow..<(endRow + 1))) else {
+            return ("", endRow)
+        }
+        var lines: [String] = []
+        for row in snapshot.rows {
+            if row.isWrapped, !lines.isEmpty {
+                lines[lines.count - 1] += row.text
+            } else {
+                lines.append(row.text)
+            }
+        }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        return (lines.joined(separator: "\n"), endRow)
+    }
+
+    func scrollToBottom() {
+        view?.scroll(toPosition: 1)
+    }
+
+    /// Scrolls the viewport so the given scroll-invariant row is at the top.
+    func scroll(toAbsoluteRow row: Int) {
+        guard let terminal else { return }
+        // An empty row range still reports the buffer origin in capturedRange
+        // without copying any cells.
+        guard let bounds = terminal.terminalContentSnapshot(region: .rows(0..<0)) else { return }
+        let linesTop = bounds.capturedRange.lowerBound
+        let maxScroll = max(0, bounds.liveTopRow - linesTop)
+        let target = min(max(row - linesTop, 0), maxScroll)
+        terminal.scrollTo(row: target)
+    }
 
     func clipboardCopy(source: TerminalView, content: Data) {
         guard source.window != nil else { return }

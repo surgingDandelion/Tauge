@@ -176,6 +176,26 @@ HTTPS 代理（P2）与 PAC、连通性测试分阶段耗时未做。
 数据库不可写时（受限沙盒、受管控终端等）启动即探测并提示，状态栏常驻只读标记，设置 → 高级可迁移到可写目录。
 默认视图（标签 / 工作区）与侧边栏显隐都记在设置里，设置 → 通用可改（`navigationMode`、`sidebarVisible`）。
 
+### 命令生命周期与效率功能 ✅（本次新增）
+
+- ✅ shell 集成在原有目录上报（OSC 7）之外上报命令起止与退出码（OSC 133；命令文本用 base64 随 `C` 标记下发）。
+  `Sources/TaugeKit/Terminal/TerminalOSCScanner.swift` 增量解析终端字节流，`TerminalTab` 维护运行中命令、
+  上次退出码、耗时、命令块（最多保留 100 条）与上一条输出。
+- ✅ 长命令通知：后台完成且耗时超过阈值时发送系统通知（`NotificationService`，首次发送或打开开关时才请求授权）；
+  支持远端脚本用 OSC 9 / OSC 777 主动通知；点击通知跳回对应会话。
+- ✅ 粘性命令条：`TerminalStickyHeader` 在向上滚动时固定当前命令块，点击跳到块首，可一键回到底部。
+- ✅ 「终端」菜单：复制上一条命令 / 输出 / 两者；把上一条命令或终端选区存成快捷命令。
+- ✅ 会话切换（`⌘P`）：`SessionSwitcherView` 列出标签与工作区窗格（含尚未激活的工作区窗格），显示连接状态、
+  目录、运行中命令和上次退出码。
+- ✅ 快捷命令参数：`{{参数名}}` 占位、默认值、枚举选项；`parameters` 列随旧库自动迁移；缺参数时禁止粘贴。
+- ✅ 退出确认：`AppState.quitSummary()` 汇总运行中命令、活动传输和未保存工作区；关窗与退出共用同一确认，取消后窗口不变。
+- ✅ `tauge://` 深链（`TaugeURL`）：connect / sftp / workspace / quick-command，只连接、打开或定位，不执行命令。
+- ✅ 工作区模板（`WorkspaceTemplate`）：导出不含凭据的 JSON（主机按名称、地址、端口、用户、分组路径引用），
+  导入时先解析主机、列出缺失项与启动命令，确认后生成新工作区并裁剪缺失窗格。
+- ✅ 自检：`Sources/TaugeChecks/CommandFeatureChecks.swift`（OSC 解析、深链、参数、退出摘要、模板）；
+  `SystemSSHChecks` 的真实 bash / zsh 终端用例校验 OSC 133 标记；`Tauge --verify-command-features` 进程内自检。
+- 🟡 未做：命令历史面板与导出、Compose 输入区、远端伴随进程（均不在本次范围）。
+
 ## 非功能
 
 - 冷启动、按键回显、SFTP 吞吐、内存占用未做基准（`scripts` 中无 bench）；架构上无阻塞主线程的磁盘/网络操作。

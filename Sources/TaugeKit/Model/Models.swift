@@ -608,6 +608,13 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var language: String = TaugeLanguage.systemDefault.rawValue
     public var appearance: String = "system"
     public var confirmCloseRunning: Bool = true
+    /// Desktop notification when a long-running remote command finishes while
+    /// Tauge is in the background.
+    public var commandNotifications: Bool = true
+    /// Minimum runtime (seconds) before a completed command notifies.
+    public var notificationThresholdSeconds: Int = 10
+    /// Show the pinned command bar above the terminal while scrolled up.
+    public var stickyCommandHeader: Bool = true
     public var telemetryEnabled: Bool = false
     /// Workspace presentation: "tabs" (one session at a time) or "board"
     /// (kanban of boards == host groups). Persisted so the choice survives.
@@ -661,6 +668,9 @@ public struct AppSettings: Codable, Sendable, Equatable {
         language = (try? c.decode(String.self, forKey: .language)) ?? language
         appearance = (try? c.decode(String.self, forKey: .appearance)) ?? appearance
         confirmCloseRunning = (try? c.decode(Bool.self, forKey: .confirmCloseRunning)) ?? confirmCloseRunning
+        commandNotifications = (try? c.decodeIfPresent(Bool.self, forKey: .commandNotifications)) ?? commandNotifications
+        notificationThresholdSeconds = (try? c.decodeIfPresent(Int.self, forKey: .notificationThresholdSeconds)) ?? notificationThresholdSeconds
+        stickyCommandHeader = (try? c.decodeIfPresent(Bool.self, forKey: .stickyCommandHeader)) ?? stickyCommandHeader
         telemetryEnabled = (try? c.decode(Bool.self, forKey: .telemetryEnabled)) ?? telemetryEnabled
         navigationMode = (try? c.decode(String.self, forKey: .navigationMode)) ?? navigationMode
         lastLocalDirectory = (try? c.decodeIfPresent(String.self, forKey: .lastLocalDirectory)) ?? lastLocalDirectory

@@ -21,6 +21,9 @@ enum TaugeMain {
         if CommandLine.arguments.contains("--verify-quick-open") {
             QuickOpenSelfTest.run()
         }
+        if CommandLine.arguments.contains("--verify-command-features") {
+            CommandFeatureSelfTest.run()
+        }
         // Scriptable update probe: asks GitHub for the latest release without
         // starting AppKit. Used by packaging checks and by anyone verifying
         // that a build can reach the update feed.
@@ -83,6 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The window that hosts `ContentView`. Only this one closing means "quit":
     /// SwiftUI also owns hidden host windows that come and go on their own.
     private weak var mainWindow: NSWindow?
+    /// Set once the user agreed to lose running work, so the quit that follows
+    /// a confirmed window close does not ask again.
+    private var quitConfirmed = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // One process per app: clicking the Dock icon while a copy is already
@@ -111,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.makeKeyAndOrderFront(nil)
         }
         installStatusItem()
+        NotificationService.shared.configure()
         languageObserver = NotificationCenter.default.addObserver(
             forName: .taugeLanguageDidChange, object: nil, queue: .main
         ) { [weak self] _ in
@@ -131,7 +138,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     app.dismissCatalogSearch()
                     return nil
                 }
-                guard let tab = app.selectedTab else { return event }
+                guard let tab = app.selectedTab else {
+                    // Nothing to close but the window itself: ask before losing work.
+                    self?.requestCloseMainWindow()
+                    return nil
+                }
                 app.closeTab(tab)
                 return nil
             }
@@ -281,6 +292,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowObservers.append(observer)
     }
 
+    /// tauge:// deep links (connect, workspace, quick-command).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        DispatchQueue.main.async { [weak self] in
+            self?.showMainWindow()
+            for url in urls {
+                _ = AppState.shared.handleTaugeURL(url)
+            }
+        }
+    }
+
+    /// Closing the main window quits Tauge, so the close itself is where the
+    /// question belongs: cancelling must leave the window (and the app) intact.
+    func requestCloseMainWindow() {
+        let summary = AppState.shared.quitSummary()
+        if summary.needsConfirmation {
+            guard confirmQuit(summary) else { return }
+        }
+        guard let window = mainWindow ?? NSApp.windows.first(where: {
+            $0.styleMask.contains(.titled) && $0.canBecomeMain
+        }) else { return }
+        // The quit that follows the close must not ask a second time. If the
+        // close does not lead to a quit (a sheet blocked it), the flag expires.
+        quitConfirmed = true
+        window.performClose(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.quitConfirmed = false
+        }
+    }
+
+    /// Warn before quitting when commands, transfers or unsaved workspace edits
+    /// would be lost. Cancelling keeps the app (and its main window) alive.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if quitConfirmed {
+            quitConfirmed = false
+            return .terminateNow
+        }
+        let summary = AppState.shared.quitSummary()
+        guard summary.needsConfirmation else { return .terminateNow }
+        guard confirmQuit(summary) else {
+            // A system-initiated close may have removed the window already:
+            // bring back whatever is left instead of quitting.
+            DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
+    private func confirmQuit(_ summary: QuitSummary) -> Bool {
+        var lines: [String] = []
+        if !summary.unsavedWorkspaces.isEmpty {
+            lines.append(L("未保存的工作区：%@", summary.unsavedWorkspaces.joined(separator: "、")))
+        }
+        if summary.activeTransfers > 0 {
+            lines.append(L("正在进行的传输：%d 个", summary.activeTransfers))
+        }
+        if !summary.runningCommands.isEmpty {
+            lines.append(L("正在运行的命令："))
+            for command in summary.runningCommands.prefix(8) {
+                lines.append("  · " + command)
+            }
+            if summary.runningCommands.count > 8 {
+                lines.append(L("  … 另有 %d 个", summary.runningCommands.count - 8))
+            }
+        }
+        let alert = NSAlert()
+        alert.messageText = L("还有任务在运行，确定退出？")
+        alert.informativeText = lines.joined(separator: "\n")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: L("仍然退出"))
+        alert.addButton(withTitle: L("取消"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // Clicking the Dock icon (or opening the .app again) must raise the
         // window instead of doing nothing.
@@ -384,6 +468,10 @@ struct TaugeCommands: Commands {
             Divider()
             Button(L("从 ~/.ssh/config 导入")) { app.importSSHConfig() }
             Button(L("从 Termius 导入…")) { app.beginTermiusImport() }
+            Divider()
+            Button(L("导入工作区模板…")) { app.importWorkspaceTemplate() }
+            Button(L("导出当前工作区模板…")) { app.exportCurrentWorkspaceTemplate() }
+                .disabled(app.currentBoard == nil)
         }
 
         CommandGroup(replacing: .saveItem) {
@@ -428,9 +516,19 @@ struct TaugeCommands: Commands {
             }
         }
 
+        CommandMenu(L("终端")) {
+            Button(L("复制上一条命令")) { app.copyLastCommand() }
+            Button(L("复制上一条输出")) { app.copyLastCommandOutput() }
+            Button(L("复制上一条命令和输出")) { app.copyLastCommandAndOutput() }
+            Divider()
+            Button(L("保存上一条命令为快捷命令…")) { app.saveLastCommandAsQuickCommand() }
+        }
+
         CommandMenu(L("导航")) {
             Button(L("快速打开…")) { app.showQuickOpen() }
                 .keyboardShortcut("k", modifiers: .command)
+            Button(L("切换会话…")) { app.showSessionSwitcher() }
+                .keyboardShortcut("p", modifiers: .command)
             Button(L("快捷命令…")) { app.showQuickCommands() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
             Button(L("管理快捷命令…")) { app.showQuickCommandManager() }

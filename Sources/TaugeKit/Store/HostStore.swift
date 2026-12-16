@@ -208,6 +208,7 @@ public final class HostStore: @unchecked Sendable {
         // Hosts saved before the compatibility transport existed default to the
         // built-in stack; the ALTER keeps existing databases readable.
         try ensureColumn(table: "hosts", column: "transport", definition: "TEXT")
+        try ensureColumn(table: "quick_commands", column: "parameters", definition: "TEXT NOT NULL DEFAULT '[]'")
         try database.execute("CREATE INDEX IF NOT EXISTS idx_hosts_group ON hosts(group_id);")
         try database.execute("CREATE INDEX IF NOT EXISTS idx_transfers_host ON transfers(host_id);")
         if database.userVersion < Self.schemaVersion {
@@ -802,12 +803,14 @@ public final class HostStore: @unchecked Sendable {
                   let name = row["name"]?.string,
                   let command = row["command"]?.string else { return nil }
             let tags: [String] = decode(row["tags"]?.string, as: [String].self) ?? []
+            let parameters: [QuickCommandParameter] = decode(row["parameters"]?.string, as: [QuickCommandParameter].self) ?? []
             return QuickCommand(
                 id: id,
                 name: name,
                 command: command,
                 note: row["note"]?.string ?? "",
                 tags: tags,
+                parameters: parameters,
                 sortIndex: row["sort"]?.int ?? 0,
                 createdAt: Date(timeIntervalSince1970: row["created_at"]?.double ?? 0),
                 updatedAt: Date(timeIntervalSince1970: row["updated_at"]?.double ?? 0),
@@ -819,15 +822,17 @@ public final class HostStore: @unchecked Sendable {
 
     public func save(quickCommand: QuickCommand) throws {
         let tags = encodeToString(quickCommand.tags) ?? "[]"
+        let parameters = encodeToString(quickCommand.parameters) ?? "[]"
         try database.execute("""
-        INSERT INTO quick_commands (id, name, command, note, tags, sort,
+        INSERT INTO quick_commands (id, name, command, note, tags, parameters, sort,
             created_at, updated_at, last_used_at, use_count)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             command = excluded.command,
             note = excluded.note,
             tags = excluded.tags,
+            parameters = excluded.parameters,
             sort = excluded.sort,
             updated_at = excluded.updated_at,
             last_used_at = excluded.last_used_at,
@@ -838,6 +843,7 @@ public final class HostStore: @unchecked Sendable {
             .text(quickCommand.command),
             .text(quickCommand.note),
             .text(tags),
+            .text(parameters),
             .int(Int64(quickCommand.sortIndex)),
             .double(quickCommand.createdAt.timeIntervalSince1970),
             .double(quickCommand.updatedAt.timeIntervalSince1970),

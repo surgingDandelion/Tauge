@@ -27,6 +27,11 @@ struct ContentView: View {
                     .environmentObject(app)
                     .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
             }
+            if app.showingSessionSwitcher {
+                SessionSwitcherView()
+                    .environmentObject(app)
+                    .transition(.opacity)
+            }
         }
         // SwiftUI only presents one sheet per view, so every dialog funnels
         // through a single presenter; set(nil) routes to the matching cancel.

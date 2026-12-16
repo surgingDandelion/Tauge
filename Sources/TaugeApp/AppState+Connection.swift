@@ -102,11 +102,13 @@ extension AppState {
             let rows = tab.terminalRows
             let logger = makeSessionLogger(config: config, host: host, auth: established.auth)
             let workingDirectory = settings.restoreLastDirectory ? tab.terminalDirectory : nil
+            // Shell integration is always on: it also reports command lifecycle
+            // (OSC 133), which does not depend on restoring directories.
             let session = try await client.openTerminal(term: config.terminalType,
                                                         columns: columns,
                                                         rows: rows,
                                                         workingDirectory: workingDirectory,
-                                                        reportWorkingDirectory: settings.restoreLastDirectory,
+                                                        reportWorkingDirectory: true,
                                                         onData: { [weak tab] data in
                                                             DispatchQueue.main.async { [weak tab] in tab?.receive(data) }
                                                         },

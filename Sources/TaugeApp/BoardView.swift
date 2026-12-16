@@ -617,6 +617,18 @@ private struct BoardPaneView: View {
                 .fill(statusColor)
                 .frame(width: 6, height: 6)
 
+            if session.isCommandRunning {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(Theme.accent)
+                    .help(L("命令运行中"))
+            } else if let code = session.lastExitCode, code != 0 {
+                Circle()
+                    .fill(Theme.danger)
+                    .frame(width: 5, height: 5)
+                    .help(L("上次命令失败（退出码 %d）", code))
+            }
+
             VStack(alignment: .leading, spacing: 0) {
                 Text(host.name)
                     .font(.system(size: 11, weight: .semibold))

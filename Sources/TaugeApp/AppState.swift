@@ -162,6 +162,10 @@ final class AppState: ObservableObject {
     @Published var showingCommandPalette = false
     /// The quick-command palette (⌘⇧K). An overlay, like quick open.
     @Published var showingQuickCommands = false
+    /// ⌘P session switcher overlay.
+    @Published var showingSessionSwitcher = false
+    /// Query handed to the quick-command palette (used by tauge:// links).
+    @Published var quickCommandPaletteQuery: String?
     @Published var showingBoardCreate = false
     /// Set when saving a draft workspace: the sheet asks for the name it should
     /// keep in the catalog.
@@ -947,6 +951,7 @@ final class AppState: ObservableObject {
     func showQuickOpen() {
         guard !hasPresentedSheet, alert == nil else { return }
         showingQuickCommands = false
+        showingSessionSwitcher = false
         showingCommandPalette.toggle()
         if showingCommandPalette {
             NSApp.activate(ignoringOtherApps: true)
@@ -960,6 +965,7 @@ final class AppState: ObservableObject {
     func showQuickCommands() {
         guard !hasPresentedSheet, alert == nil else { return }
         showingCommandPalette = false
+        showingSessionSwitcher = false
         showingQuickCommands.toggle()
         if showingQuickCommands {
             NSApp.activate(ignoringOtherApps: true)
@@ -1004,7 +1010,8 @@ final class AppState: ObservableObject {
 
     /// True while one of our own dialogs/sheets owns the keyboard.
     private var hasPresentedDialog: Bool {
-        hasPresentedSheet || alert != nil || showingCommandPalette || showingQuickCommands || showingCatalogSearch
+        hasPresentedSheet || alert != nil || showingCommandPalette || showingQuickCommands
+            || showingSessionSwitcher || showingCatalogSearch
     }
 
     /// Hands the keyboard back to the terminal. SwiftTerm's view never becomes

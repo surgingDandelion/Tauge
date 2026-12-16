@@ -15,6 +15,9 @@ struct QuickCommandsView: View {
     @ViewState private var focusRequest = 0
     @ViewState private var hoveredID: UUID?
     @ViewState private var copiedID: UUID?
+    @ViewState private var parameterCommand: QuickCommand?
+    @ViewState private var parameterValues: [String: String] = [:]
+    @ViewState private var parameterMessage: String?
 
     private var results: [QuickCommand] {
         app.quickCommandResults(query: query)
@@ -51,6 +54,15 @@ struct QuickCommandsView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
             }
         }
+        .onAppear { applyInitialQuery() }
+    }
+
+    private func applyInitialQuery() {
+        guard let initial = app.quickCommandPaletteQuery else { return }
+        app.quickCommandPaletteQuery = nil
+        query = initial
+        selectedID = nil
+        focusRequest += 1
     }
 
     private func panel(items: [QuickCommand], focused: QuickCommand?, panelHeight: CGFloat) -> some View {
@@ -64,24 +76,31 @@ struct QuickCommandsView: View {
         }
         return VStack(spacing: 0) {
             header
-            searchBar
-            hairline
-            Group {
-                if app.quickCommands.isEmpty {
-                    emptyState
-                } else if items.isEmpty {
-                    noMatchState
-                } else {
-                    list(items: items, focusedID: focused?.id)
+            if let parameterCommand {
+                hairline
+                parameterEditor(parameterCommand)
+                hairline
+                parameterFooter(parameterCommand)
+            } else {
+                searchBar
+                hairline
+                Group {
+                    if app.quickCommands.isEmpty {
+                        emptyState
+                    } else if items.isEmpty {
+                        noMatchState
+                    } else {
+                        list(items: items, focusedID: focused?.id)
+                    }
                 }
-            }
-            .frame(height: listHeight)
-            .animation(.easeOut(duration: 0.14), value: listHeight)
+                .frame(height: listHeight)
+                .animation(.easeOut(duration: 0.14), value: listHeight)
 
-            hairline
-            preview(focused)
-            hairline
-            footer
+                hairline
+                preview(focused)
+                hairline
+                footer
+            }
         }
         .background {
             ZStack {
@@ -336,6 +355,121 @@ struct QuickCommandsView: View {
         return AnyShapeStyle(isHovered ? Theme.rowHover : Color.clear)
     }
 
+    // MARK: - Parameters
+
+    private func parameterEditor(_ command: QuickCommand) -> some View {
+        let parameters = command.effectiveParameters
+        let rendered = command.rendered(values: parameterValues)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 11) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(command.name)
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(L("填写参数后粘贴到终端，不会自动回车。"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.secondary)
+                }
+                ForEach(parameters) { parameter in
+                    HStack(spacing: 8) {
+                        Text(parameter.name)
+                            .font(TechFont.mono(10.5, .semibold))
+                            .foregroundStyle(Theme.accent)
+                            .frame(width: 110, alignment: .leading)
+                        if parameter.normalizedOptions.isEmpty {
+                            TextField(L("输入值"), text: valueBinding(for: parameter))
+                                .textFieldStyle(.plain)
+                                .font(TechFont.mono(10.5))
+                                .padding(.horizontal, 8)
+                                .frame(height: 26)
+                                .background(Theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(Theme.separator, lineWidth: 0.8))
+                                .onSubmit { pasteParameterized(command) }
+                        } else {
+                            Picker("", selection: valueBinding(for: parameter, fallback: parameter.normalizedOptions.first ?? "")) {
+                                ForEach(parameter.normalizedOptions, id: \.self) { option in
+                                    Text(option).tag(option)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L("将要粘贴"))
+                        .font(TechFont.mono(8.5, .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(Theme.secondary)
+                    Text(rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? " " : rendered)
+                        .font(TechFont.mono(10.5))
+                        .foregroundStyle(Color.primary)
+                        .lineLimit(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(Theme.fieldBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Theme.separator.opacity(0.8), lineWidth: 0.7))
+                }
+                if let parameterMessage {
+                    Text(parameterMessage)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.warning)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(maxHeight: 250)
+        .onExitCommand { closeParameterForm() }
+    }
+
+    private func parameterFooter(_ command: QuickCommand) -> some View {
+        let missing = command.missingParameters(values: parameterValues)
+        return HStack(spacing: 10) {
+            SearchShortcutHint(keys: "↩", title: L("粘贴"))
+            SearchShortcutHint(keys: "esc", title: L("返回"))
+            if !missing.isEmpty {
+                Text(L("还缺 %d 个参数", missing.count))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.warning)
+            }
+            Spacer(minLength: 0)
+            Button(L("返回")) { closeParameterForm() }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Theme.secondary)
+            TechActionButton(title: L("粘贴"), kind: .primary, height: 24) {
+                pasteParameterized(command)
+            }
+            .disabled(!missing.isEmpty)
+            .opacity(missing.isEmpty ? 1 : 0.45)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(Theme.tabRailBackground.opacity(0.8))
+    }
+
+    private func valueBinding(for parameter: QuickCommandParameter, fallback: String = "") -> Binding<String> {
+        Binding(
+            get: {
+                if let existing = parameterValues[parameter.name], !existing.isEmpty || !parameter.defaultValue.isEmpty {
+                    return existing.isEmpty ? parameter.defaultValue : existing
+                }
+                return parameter.defaultValue.isEmpty ? fallback : parameter.defaultValue
+            },
+            set: { parameterValues[parameter.name] = $0 }
+        )
+    }
+
+    private func closeParameterForm() {
+        parameterCommand = nil
+        parameterValues = [:]
+        parameterMessage = nil
+        focusRequest += 1
+    }
+
     // MARK: - Preview
 
     private func preview(_ command: QuickCommand?) -> some View {
@@ -446,6 +580,10 @@ struct QuickCommandsView: View {
             }
             .disabled(focused == nil)
             .opacity(focused == nil ? 0.4 : 1)
+            QuickCommandsIconButton(systemName: "square.and.arrow.down",
+                                    help: L("保存上一条命令为快捷命令")) {
+                app.saveLastCommandAsQuickCommand()
+            }
             QuickCommandsIconButton(systemName: "slider.horizontal.3",
                                     help: L("管理快捷命令…")) {
                 app.showQuickCommandManager()
@@ -520,6 +658,16 @@ struct QuickCommandsView: View {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard app.showingQuickCommands, !app.hasPresentedSheet, app.alert == nil else { return false }
+        if parameterCommand != nil {
+            switch event.keyCode {
+            case 53: closeParameterForm(); return true
+            case 36, 76:
+                if let command = parameterCommand { pasteParameterized(command) }
+                return true
+            default:
+                return false
+            }
+        }
         switch event.keyCode {
         case 125: move(1); return true
         case 126: move(-1); return true
@@ -535,6 +683,9 @@ struct QuickCommandsView: View {
                 return true
             case "n":
                 app.showQuickCommandManager(editing: nil, creating: true)
+                return true
+            case "s":
+                app.saveLastCommandAsQuickCommand()
                 return true
             default:
                 return false
@@ -557,7 +708,36 @@ struct QuickCommandsView: View {
 
     private func activateFocused() {
         guard let command = focused else { return }
-        app.pasteQuickCommand(command)
+        beginActivation(command)
+    }
+
+    private func beginActivation(_ command: QuickCommand) {
+        if command.usesParameters {
+            var values: [String: String] = [:]
+            for parameter in command.effectiveParameters where !parameter.defaultValue.isEmpty {
+                values[parameter.name] = parameter.defaultValue
+            }
+            parameterCommand = command
+            parameterValues = values
+            parameterMessage = nil
+        } else {
+            app.pasteQuickCommand(command)
+        }
+    }
+
+    private func pasteParameterized(_ command: QuickCommand) {
+        let missing = command.missingParameters(values: parameterValues)
+        guard missing.isEmpty else {
+            parameterMessage = L("请填写参数：%@", missing.joined(separator: "、"))
+            return
+        }
+        var rendered = command
+        rendered.command = command.rendered(values: parameterValues)
+        rendered.parameters = []
+        parameterCommand = nil
+        parameterValues = [:]
+        parameterMessage = nil
+        app.pasteQuickCommand(rendered)
     }
 
     private func copyFocused() {

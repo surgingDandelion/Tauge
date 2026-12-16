@@ -53,6 +53,14 @@ the current Tauge data directory before opening them.
 - Startup and explicit one-shot commands are risk-classified. Ordinary commands
   run directly, while privilege, deletion, service, and file changes require a
   confirmation inside Tauge.
+- The remote shell reports when a command starts and finishes, with its exit
+  code, so tabs and workspace panes show running, succeeded, or failed.
+- A command that finishes in the background sends a system notification
+  (threshold configurable); remote scripts can also raise one with OSC 9 / 777.
+- While scrolled back, the terminal pins the current command at the top: click
+  it to jump to the start of that command, or return to the live bottom.
+- The Terminal menu copies the last command, its output, or both, and can save
+  the last command as a quick command.
 
 ### Files next to the shell
 
@@ -94,6 +102,16 @@ the current Tauge data directory before opening them.
   double-tap `Control` (or press `⇧⌘K`) to open the palette and paste the
   selected template into the current terminal without pressing Return. Manage
   them in Settings → Quick Commands.
+- Quick commands take `{{parameters}}`: the palette asks for their values
+  before pasting, with optional defaults and enum choices, and never pastes
+  while one is still missing.
+- Press `⌘P` to switch sessions: every open tab and workspace pane with its
+  connection state, directory and running command.
+- `tauge://` deep links (connect to a host, open a workspace, focus a quick
+  command) only open things; they never run a command.
+- Export a workspace as a credential-free template file, or import one.
+- Closing the window or quitting first summarises running commands, active
+  transfers and unsaved workspaces.
 - A menu-bar item for opening the window, starting a terminal or SFTP tab, and
   checking transfers.
 - English and Simplified Chinese, switchable at runtime.
@@ -189,6 +207,9 @@ instructions, the self-check suite, project layout, and localisation notes, see
 - Encrypted PEM keys are not supported; use the OpenSSH key format.
 - Workspaces use a grid plus manual splits rather than an arbitrary nested
   tree, and scrollback is not restored after a relaunch.
+- Command status, notifications and the sticky command bar rely on the remote
+  bash / zsh shell integration; a bash session that already sets its own DEBUG
+  trap does not report command starts.
 - Large remote directories load as one list, and dragging a folder to Finder is
   not supported; use the transfer centre or a second pane.
 

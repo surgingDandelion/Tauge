@@ -1,18 +1,47 @@
 import Foundation
 
+/// One fill-in placeholder in a quick command template (\`{{name}}\`).
+public struct QuickCommandParameter: Codable, Hashable, Sendable, Identifiable {
+    public var name: String
+    public var defaultValue: String
+    /// When non-empty, the palette offers these values as a picker instead of a
+    /// free-text field.
+    public var options: [String]
+
+    public var id: String { name }
+
+    public init(name: String, defaultValue: String = "", options: [String] = []) {
+        self.name = name
+        self.defaultValue = defaultValue
+        self.options = options
+    }
+
+    public var normalizedOptions: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for option in options {
+            let trimmed = option.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+}
+
 /// A saved command template ("快捷命令").
 ///
-/// Quick commands are deliberately plain text: the palette pastes the body into
-/// the active terminal exactly as written and never appends Return, so a snippet
-/// can hold a multi-line shell fragment without the app executing it by
-/// accident. The usage counters are metadata only; they feed the ordering in the
-/// palette.
+/// Quick commands are deliberately never executed by the app: the palette pastes
+/// the body into the active terminal and never appends Return, so a snippet can
+/// hold a multi-line shell fragment without the app running it by accident.
+/// Templates may contain \`{{name}}\` placeholders; the palette asks for those
+/// values before pasting.
 public struct QuickCommand: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var command: String
     public var note: String
     public var tags: [String]
+    public var parameters: [QuickCommandParameter]
     public var sortIndex: Int
     public var createdAt: Date
     public var updatedAt: Date
@@ -24,6 +53,7 @@ public struct QuickCommand: Identifiable, Codable, Hashable, Sendable {
                 command: String,
                 note: String = "",
                 tags: [String] = [],
+                parameters: [QuickCommandParameter] = [],
                 sortIndex: Int = 0,
                 createdAt: Date = Date(),
                 updatedAt: Date = Date(),
@@ -34,11 +64,32 @@ public struct QuickCommand: Identifiable, Codable, Hashable, Sendable {
         self.command = command
         self.note = note
         self.tags = tags
+        self.parameters = parameters
         self.sortIndex = sortIndex
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.lastUsedAt = lastUsedAt
         self.useCount = useCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, command, note, tags, parameters, sortIndex
+        case createdAt, updatedAt, lastUsedAt, useCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        command = try c.decode(String.self, forKey: .command)
+        note = (try? c.decodeIfPresent(String.self, forKey: .note)) ?? ""
+        tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
+        parameters = (try? c.decodeIfPresent([QuickCommandParameter].self, forKey: .parameters)) ?? []
+        sortIndex = (try? c.decodeIfPresent(Int.self, forKey: .sortIndex)) ?? 0
+        createdAt = (try? c.decodeIfPresent(Date.self, forKey: .createdAt)) ?? Date()
+        updatedAt = (try? c.decodeIfPresent(Date.self, forKey: .updatedAt)) ?? createdAt
+        lastUsedAt = try? c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
+        useCount = (try? c.decodeIfPresent(Int.self, forKey: .useCount)) ?? 0
     }
 
     /// Name after trimming, used for validation and the palette row.
@@ -69,7 +120,7 @@ public struct QuickCommand: Identifiable, Codable, Hashable, Sendable {
     /// Everything the palette's ranking may match, with the title handled
     /// separately by QuickOpen.Candidate.
     public var quickOpenKeywords: [String] {
-        [command, note] + tags
+        [command, note] + tags + parameters.map(\.name)
     }
 
     /// Recency tie-breaker, mirroring hosts: frequent and recently pasted
@@ -117,5 +168,87 @@ public struct QuickCommand: Identifiable, Codable, Hashable, Sendable {
             result.append(tag)
         }
         return result
+    }
+
+    // MARK: - Parameters
+
+    private static let placeholderRegex = try! NSRegularExpression(
+        pattern: "\\{\\{\\s*([A-Za-z_][A-Za-z0-9_-]*)\\s*\\}\\}")
+
+    /// Names referenced as \`{{name}}\` in the template body, in appearance
+    /// order and without duplicates.
+    public static func parameterNames(in command: String) -> [String] {
+        let ns = command as NSString
+        let matches = placeholderRegex.matches(in: command, range: NSRange(location: 0, length: ns.length))
+        var seen = Set<String>()
+        var names: [String] = []
+        for match in matches {
+            let name = ns.substring(with: match.range(at: 1))
+            if seen.insert(name).inserted { names.append(name) }
+        }
+        return names
+    }
+
+    /// Keeps existing definitions for placeholders still present and adds a
+    /// blank definition for any new placeholder. Removed placeholders drop out.
+    public static func syncedParameters(existing: [QuickCommandParameter],
+                                        command: String) -> [QuickCommandParameter] {
+        var byName: [String: QuickCommandParameter] = [:]
+        for parameter in existing where byName[parameter.name] == nil {
+            byName[parameter.name] = parameter
+        }
+        return parameterNames(in: command).map { name in
+            byName.removeValue(forKey: name) ?? QuickCommandParameter(name: name)
+        }
+    }
+
+    /// Definitions currently in effect for this template body.
+    public var effectiveParameters: [QuickCommandParameter] {
+        Self.syncedParameters(existing: parameters, command: command)
+    }
+
+    public var usesParameters: Bool {
+        !Self.parameterNames(in: command).isEmpty
+    }
+
+    /// Replaces declared \`{{name}}\` placeholders with the supplied values (or
+    /// the parameter's default). Unknown placeholders are left untouched.
+    /// Values have newlines flattened so a single fill-in cannot silently turn
+    /// into a multi-command paste.
+    public func rendered(values: [String: String]) -> String {
+        let definitions = Dictionary(effectiveParameters.map { ($0.name, $0) },
+                                     uniquingKeysWith: { first, _ in first })
+        let ns = command as NSString
+        let matches = Self.placeholderRegex.matches(in: command, range: NSRange(location: 0, length: ns.length))
+        var output = ""
+        var cursor = 0
+        for match in matches {
+            let name = ns.substring(with: match.range(at: 1))
+            guard let parameter = definitions[name] else { continue }
+            let raw = values[name] ?? parameter.defaultValue
+            let value = raw.replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .replacingOccurrences(of: "\r", with: " ")
+            output += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            output += value
+            cursor = match.range.location + match.range.length
+        }
+        output += ns.substring(from: cursor)
+        return output
+    }
+
+    /// Parameters that still have no usable value (empty after trimming and no
+    /// default). The palette must not paste a template while this is non-empty.
+    public func missingParameters(values: [String: String]) -> [String] {
+        effectiveParameters.compactMap { parameter in
+            let value = (values[parameter.name] ?? parameter.defaultValue)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? parameter.name : nil
+        }
+    }
+
+    public func isParameterNameValid(_ name: String) -> Bool {
+        guard let first = name.first, first.isLetter || first == "_" else { return false }
+        return name.allSatisfy { $0.isLetter && $0.isASCII || $0.isNumber && $0.isASCII || $0 == "_" || $0 == "-" }
     }
 }
