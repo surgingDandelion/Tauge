@@ -76,10 +76,12 @@ struct CommandPaletteItem: Identifiable {
     var groupTitle: String?
     /// Nesting depth of the host's group, used to indent the row.
     var depth: Int = 0
-    /// Extra strings the row answers to (address, group path, tags, pinyin…).
+    /// Extra strings the row answers to (group path, tags, pinyin…).
     var keywords: [String] = []
     /// Recency tie-breaker for the ranking; see `QuickOpen`.
     var weight: Int = 0
+    /// Identity fields scored like the title (hostname, user@host, host:port).
+    var aliases: [String] = []
 }
 
 struct SidebarGroupNode: Identifiable {
@@ -409,7 +411,8 @@ final class AppState: ObservableObject {
 
     func matchesSearch(_ host: SSHHost, query: String) -> Bool {
         let needle = query.lowercased()
-        let fields = [host.name, host.hostname, host.username, host.notes] + host.tags
+        let fields = [host.name, host.hostname, host.username, host.displayAddress, host.notes]
+            + hostSearchEndpoints(for: host) + host.tags
         for field in fields where field.lowercased().contains(needle) {
             return true
         }
@@ -1725,6 +1728,7 @@ final class AppState: ObservableObject {
         var indexedHosts = Set<UUID>()
         func appendHost(_ host: SSHHost, groupTitle: String, depth: Int) {
             guard indexedHosts.insert(host.id).inserted else { return }
+            let aliases = quickOpenAliases(for: host)
             let keywords = quickOpenKeywords(for: host, groupPath: groupTitle)
             let weight = quickOpenWeight(for: host)
             items.append(CommandPaletteItem(id: "host-" + host.id.uuidString,
@@ -1736,7 +1740,8 @@ final class AppState: ObservableObject {
                                             groupTitle: groupTitle,
                                             depth: depth,
                                             keywords: keywords,
-                                            weight: weight))
+                                            weight: weight,
+                                            aliases: aliases))
         }
 
         // Walk the group tree so the palette mirrors the sidebar hierarchy:
@@ -1788,16 +1793,39 @@ final class AppState: ObservableObject {
         return items
     }
 
-    /// Everything a host answers to in the quick-open panel: what is written on
-    /// the row, plus the address, user, port, group path, tags, notes and the
-    /// pinyin forms so "cs" still finds 测试服务器.
+    /// Address forms shown or copied for a host. Scored as identity aliases so
+    /// typing an IP (or user@ip / ip:port) ranks the machine above workspaces
+    /// that merely list it among their panes.
+    private func quickOpenAliases(for host: SSHHost) -> [String] {
+        var aliases: [String] = []
+        func append(_ value: String) {
+            if !value.isEmpty, !aliases.contains(value) { aliases.append(value) }
+        }
+        append(host.hostname)
+        if !host.hostname.isEmpty { append(host.displayAddress) }
+        for endpoint in hostSearchEndpoints(for: host) { append(endpoint) }
+        return aliases
+    }
+
+    /// Secondary terms for a host: user, port, group path, tags, notes and the
+    /// pinyin forms so "cs" still finds 测试服务器. These score below the row's
+    /// title and address aliases.
     private func quickOpenKeywords(for host: SSHHost, groupPath: String) -> [String] {
-        var keywords = [host.name, host.displayAddress, host.hostname, host.username,
-                        groupPath, String(host.port), host.notes]
+        var keywords = [host.username, groupPath, String(host.port), host.notes]
         keywords += host.tags
         keywords.append(Self.latinized(host.name))
         keywords.append(Self.pinyinInitials(host.name))
         return keywords.filter { !$0.isEmpty }
+    }
+
+    /// "host:port" and "user@host:port", with IPv6 literals bracketed.
+    private func hostSearchEndpoints(for host: SSHHost) -> [String] {
+        guard !host.hostname.isEmpty else { return [] }
+        let hostname = host.hostname.contains(":") && !host.hostname.hasPrefix("[")
+            ? "[" + host.hostname + "]" : host.hostname
+        let endpoint = hostname + ":" + String(host.port)
+        if host.username.isEmpty { return [endpoint] }
+        return [endpoint, host.username + "@" + endpoint]
     }
 
     /// Recent machines come first among equally good matches; the cap keeps a
@@ -1819,7 +1847,8 @@ final class AppState: ObservableObject {
         let items = commandPaletteItems
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return items }
         let candidates = items.map {
-            QuickOpen.Candidate(id: $0.id, title: $0.title, keywords: $0.keywords, weight: $0.weight)
+            QuickOpen.Candidate(id: $0.id, title: $0.title, keywords: $0.keywords,
+                                weight: $0.weight, aliases: $0.aliases)
         }
         var byID: [String: CommandPaletteItem] = [:]
         for item in items { byID[item.id] = item }

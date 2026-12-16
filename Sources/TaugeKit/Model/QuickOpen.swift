@@ -12,9 +12,11 @@ import Foundation
 ///
 /// Pure and free of UI types so the ordering can be checked headlessly.
 public enum QuickOpen {
-    /// One searchable entry. `keywords` are pre-folded by the caller (group
-    /// path, address, tags, pinyin…) and are matched less strongly than the
-    /// title, so a group name never outranks a host that starts with the query.
+    /// One searchable entry. `aliases` are identity fields shown on the row
+    /// (host address, user@host, host:port) and score as strongly as the title,
+    /// so an IP search puts the machine above a workspace that merely mentions
+    /// it. `keywords` (group path, tags, notes, pinyin…) are weaker hints and
+    /// never outrank a title or address match.
     public struct Candidate: Sendable, Equatable {
         public var id: String
         public var title: String
@@ -22,12 +24,15 @@ public enum QuickOpen {
         /// Tie-breaker only: 0 for a cold entry, higher for a recently used
         /// machine. It never lifts a weaker match class above a stronger one.
         public var weight: Int
+        public var aliases: [String]
 
-        public init(id: String, title: String, keywords: [String] = [], weight: Int = 0) {
+        public init(id: String, title: String, keywords: [String] = [], weight: Int = 0,
+                    aliases: [String] = []) {
             self.id = id
             self.title = title
             self.keywords = keywords
             self.weight = weight
+            self.aliases = aliases
         }
     }
 
@@ -79,7 +84,9 @@ public enum QuickOpen {
             var total = 0
             var matched = true
             for token in tokens {
-                guard let score = tokenScore(token, title: candidate.title, keywords: candidate.keywords) else {
+                guard let score = tokenScore(token, title: candidate.title,
+                                             keywords: candidate.keywords,
+                                             aliases: candidate.aliases) else {
                     matched = false
                     break
                 }
@@ -99,11 +106,19 @@ public enum QuickOpen {
         return scored.map(\.match)
     }
 
-    /// Best score for one token across the title and the keywords, or nil when
-    /// no field matches it.
-    public static func tokenScore(_ token: String, title: String, keywords: [String]) -> Int? {
+    /// Best score for one token across the title, identity aliases and
+    /// keywords, or nil when no field matches it.
+    public static func tokenScore(_ token: String, title: String, keywords: [String],
+                                  aliases: [String] = []) -> Int? {
         var best: Int?
         if let score = fieldScore(token, in: normalize(title), weight: 2) { best = score }
+        for alias in aliases {
+            let field = normalize(alias)
+            guard !field.isEmpty else { continue }
+            if let score = fieldScore(token, in: field, weight: 2) {
+                best = max(best ?? score, score)
+            }
+        }
         for keyword in keywords {
             let field = normalize(keyword)
             guard !field.isEmpty else { continue }
@@ -125,9 +140,21 @@ public enum QuickOpen {
             return max(base - min(distance, 60), 100) * weight
         }
         // A two letter token matches far too much as a subsequence — "db" hides
-        // inside "prod-web" — so the last-chance match needs three letters.
-        if token.count >= 3, isSubsequence(token, of: field) { return 60 * weight }
+        // inside "prod-web" — so the last-chance match needs three characters.
+        // Addresses and numbers skip this pass entirely: "136" matching the
+        // scattered digits of "10.103.241.163" is noise, not a hit.
+        if token.count >= 3, !isAddressLike(token), isSubsequence(token, of: field) {
+            return 60 * weight
+        }
         return nil
+    }
+
+    /// True for IPv4/IPv6 fragments, ports and bare numbers. These match only
+    /// verbatim or as a contiguous substring, never as a fuzzy subsequence.
+    static func isAddressLike(_ token: String) -> Bool {
+        guard token.contains(where: { $0.isNumber }) else { return false }
+        if token.contains(":") { return true }
+        return token.allSatisfy { $0.isNumber || $0 == "." || $0 == "/" }
     }
 
     /// True when the character before `index` separates words, or when the match

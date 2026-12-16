@@ -5,8 +5,9 @@ import TaugeKit
 /// good as the order it puts results in, so these cover the scoring tiers, the
 /// multi-token rule and the stability of ties.
 func runQuickOpenChecks() {
-    func candidate(_ id: String, _ title: String, keywords: [String] = [], weight: Int = 0) -> QuickOpen.Candidate {
-        QuickOpen.Candidate(id: id, title: title, keywords: keywords, weight: weight)
+    func candidate(_ id: String, _ title: String, keywords: [String] = [], weight: Int = 0,
+                   aliases: [String] = []) -> QuickOpen.Candidate {
+        QuickOpen.Candidate(id: id, title: title, keywords: keywords, weight: weight, aliases: aliases)
     }
 
     let hosts = [
@@ -66,6 +67,38 @@ func runQuickOpenChecks() {
         let tied = (0 ..< 5).map { candidate("id-\($0)", "tie") }
         expectEqual(QuickOpen.rank(tied, query: "tie").map(\.candidate.id),
                     tied.map(\.id), "identical matches do not shuffle")
+    }
+
+    run("quickOpen IP search ranks the host above a workspace containing it") {
+        let ipCatalog = [
+            candidate("board-1", "存储互传", keywords: ["存储互传", "store-rdg-184", "root@172.20.180.184", "172.20.180.184"]),
+            candidate("host-184", "store-rdg-184", keywords: ["root", "存储"],
+                      aliases: ["172.20.180.184", "root@172.20.180.184"]),
+            candidate("host-183", "litellm.183", keywords: ["root"],
+                      aliases: ["172.20.180.183", "root@172.20.180.183"]),
+        ]
+        expectEqual(QuickOpen.rank(ipCatalog, query: "172.20.180.184").map(\.candidate.id),
+                    ["host-184", "board-1"], "exact IP puts the host first and keeps the workspace below it")
+        expectEqual(QuickOpen.rank(ipCatalog, query: "root@172.20.180.184").map(\.candidate.id).first,
+                    "host-184", "display address ranks the host first")
+        expectEqual(QuickOpen.rank(ipCatalog, query: "180.184").map(\.candidate.id).first,
+                    "host-184", "IP substring keeps the host above the workspace")
+        expectEqual(QuickOpen.rank(ipCatalog, query: "172.20").map(\.candidate.id).first,
+                    "host-184", "IP prefix matching stays host-first")
+    }
+
+    run("quickOpen addresses and numbers avoid subsequence noise") {
+        let numeric = [
+            candidate("host-target", "prod", aliases: ["10.103.136.78"]),
+            candidate("host-unrelated", "store-office-b3-163", aliases: ["10.103.241.163"]),
+        ]
+        expectEqual(QuickOpen.rank(numeric, query: "136").map(\.candidate.id), ["host-target"],
+                    "an octet matches a contiguous IP fragment, not scattered digits")
+        expectEqual(QuickOpen.rank(numeric, query: "136.78").map(\.candidate.id), ["host-target"],
+                    "a partial IP matches only the real address")
+        let fuzzy = [candidate("host-db", "db-prod-01")]
+        expectEqual(QuickOpen.rank(fuzzy, query: "dbp").map(\.candidate.id), ["host-db"],
+                    "letters still allow the intentional subsequence match")
     }
 
     run("quickOpen returns nothing when nothing matches") {

@@ -31,9 +31,12 @@ enum QuickOpenSelfTest {
         let first = SSHHost(name: "fixture-a-14", hostname: "127.0.0.1", authMethod: .agent)
         let second = SSHHost(name: "fixture-b-14", hostname: "127.0.0.1", authMethod: .agent)
         let other = SSHHost(name: "fixture-other", hostname: "127.0.0.1", authMethod: .agent)
-        for host in [first, second, other] { try store.save(host: host) }
+        let ipHost = SSHHost(name: "ip-target", hostname: "10.20.30.40", username: "root", authMethod: .agent)
+        for host in [first, second, other, ipHost] { try store.save(host: host) }
         let workspace = BoardDefinition(name: "Local fixture-a")
         try store.save(board: workspace)
+        let ipWorkspace = BoardDefinition(name: "IP 工作区", panes: [BoardPaneDefinition(hostID: ipHost.id)])
+        try store.save(board: ipWorkspace)
         var settings = AppSettings()
         settings.autoReconnect = false
         try store.save(settings: settings)
@@ -50,6 +53,16 @@ enum QuickOpenSelfTest {
             print("\(condition ? "ok" : "FAIL") quick open: \(description)")
             if !condition { passed = false }
         }
+
+        let ipResults = app.commandPaletteResults(query: "10.20.30.40")
+        expect(ipResults.first?.id == "host-" + ipHost.id.uuidString,
+               "searching an IP ranks the host above the workspace that contains it")
+        expect(ipResults.contains { $0.id == "board-" + ipWorkspace.id.uuidString },
+               "the workspace that contains the host still matches the IP")
+        expect(app.matchesSearch(ipHost, query: "root@10.20.30.40"),
+               "display address is searchable outside quick open")
+        expect(app.matchesSearch(ipHost, query: "10.20.30.40:22"),
+               "host:port address is searchable outside quick open")
 
         app.showingCommandPalette = true
         guard let backField = await field(in: back), let frontField = await field(in: front) else {
