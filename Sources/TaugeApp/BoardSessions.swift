@@ -176,6 +176,10 @@ extension AppState {
         if connect { connectAllBoardSessions() }
         persistOpenBoardIDs()
         persistSelectedBoard()
+        // Moving between workspaces keeps the terminal hosts alive, so hand the
+        // keyboard to the focused pane explicitly instead of relying on a view
+        // teardown/rebuild to restore it.
+        if connect { scheduleTerminalFocus(0.05) }
     }
 
     /// Switches the tab strip selection to a workspace already open as a tab.
@@ -189,6 +193,7 @@ extension AppState {
 
     func closeBoardTab(_ id: UUID) {
         guard let index = openBoardIDs.firstIndex(of: id) else { return }
+        releaseFileScope(id)
         if currentBoard?.id == id {
             flushCurrentBoardPersistence()
             boardSessions = []
@@ -451,6 +456,8 @@ extension AppState {
         // Clicking anywhere in another pane must hand it the keyboard, the same
         // way tab selection does.
         scheduleTerminalFocus(0.02)
+        // The focused session owns the file tree.
+        sessionDidChange()
     }
 
     /// Adds hosts to the current board. In grid mode the first new pane splits

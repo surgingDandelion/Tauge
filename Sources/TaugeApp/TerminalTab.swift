@@ -148,6 +148,7 @@ final class TerminalTab: ObservableObject, Identifiable {
             guard let self, !self.isClosing, self.terminalDirectory != directory else { return }
             self.terminalDirectory = directory
             self.onTerminalDirectoryChange?(directory)
+            AppState.shared.sessionDidChange()
         }
         bridge.onBackgroundReply = { [weak self] data in self?.write(data) }
         bridge.onOSCEvent = { [weak self] event in self?.handleOSCEvent(event) }
@@ -196,6 +197,7 @@ final class TerminalTab: ObservableObject, Identifiable {
             isCommandRunning = true
             runningCommand = text
             commandStartedAt = Date()
+            AppState.shared.sessionDidChange()
             let cursor = bridge.currentCursorPosition()
             runningBlockStartRow = lastPromptRow ?? cursor?.row
             // After the echoed newline the cursor sits on the first output row;
@@ -243,6 +245,7 @@ final class TerminalTab: ObservableObject, Identifiable {
         runningOutputStartRow = nil
         lastPromptRow = nil
         updateStickyBlock()
+        AppState.shared.sessionDidChange()
         notifyIfNeeded(duration: duration, exitCode: exitCode, command: finishedCommand)
     }
 
@@ -345,6 +348,7 @@ final class TerminalTab: ObservableObject, Identifiable {
         self.reconnectAttempt = 0
         self.connectionState = .connected
         resetCommandState()
+        AppState.shared.sessionDidChange()
     }
 
     /// Connection for a tab with no shell: keeps the client, skips the
@@ -390,12 +394,14 @@ final class TerminalTab: ObservableObject, Identifiable {
         connectionState = .disconnected(reason)
         terminalSession = nil
         resetCommandState()
+        AppState.shared.sessionDidChange()
     }
 
     func markFailed(_ message: String) {
         connectionState = .failed(message)
         terminalSession = nil
         resetCommandState()
+        AppState.shared.sessionDidChange()
     }
 
     /// Sends a startup command once the shell prompt has had a moment to

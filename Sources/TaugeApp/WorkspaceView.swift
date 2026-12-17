@@ -7,23 +7,113 @@ struct WorkspaceView: View {
     @EnvironmentObject private var app: AppState
 
     var body: some View {
+        // Every tab and workspace owns its file window. The row itself keeps
+        // its identity so terminals are not torn down on every tab switch; the
+        // file window and its tree are keyed by the owner id below.
+        let scope = app.fileScope
         VStack(spacing: 0) {
             // The strip's hover hints hang below its edge.
             TabStripView()
                 .zIndex(1)
-            if !app.showingCatalogSearch, app.isWorkspaceSelected {
-                BoardWorkspaceView()
-            } else if !app.showingCatalogSearch, let tab = app.selectedTab {
-                // The tab object owns showsSFTP/connectionState, so the tab content has to
-                // observe it directly: AppState only publishes the tab list, and mutating a
-                // tab in place would otherwise never re-render the workspace (the SFTP pane
-                // simply would not appear when toggled).
-                TabWorkspaceView(tab: tab)
-            } else {
-                StartPageView()
-            }
+            WorkspaceRow(scope: scope)
         }
         .background(Theme.windowBackground)
+    }
+}
+
+/// Terminals plus the file window of the tab or workspace that is showing.
+private struct WorkspaceRow: View {
+    @EnvironmentObject private var app: AppState
+    @ObservedObject var scope: FileScope
+    @ObservedObject var viewer: FileViewerModel
+    @ViewState private var dragBaseWidth: CGFloat?
+
+    init(scope: FileScope) {
+        self.scope = scope
+        self.viewer = scope.viewer
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let showsPanel = viewer.visible && viewer.activeFile != nil
+            let wide = proxy.size.width >= 900
+            let showsRail = scope.railVisible
+            // The rail stays to the right of the terminals: its 会话/文件 tabs
+            // only switch the content, the panel itself never changes sides.
+            let railWidth: CGFloat = showsRail ? (scope.railSection == .files ? 286 : 216) : 0
+            let maxPanel = max(320, (proxy.size.width - railWidth) * 0.58)
+            let panelWidth = min(max(viewer.panelWidth, 320), maxPanel)
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    workspaceContent
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if showsRail {
+                        SessionRailView(scope: scope)
+                            .id(scope.railKey)
+                    }
+                    if showsPanel, wide {
+                        resizeHandle(panelWidth: panelWidth, maxWidth: maxPanel)
+                        FileViewerPanel(viewer: viewer)
+                            .id(scope.panelKey)
+                            .frame(width: panelWidth)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                if showsPanel, !wide {
+                    FileViewerPanel(viewer: viewer)
+                        .id(scope.panelKey)
+                        .frame(width: min(460, max(320, proxy.size.width * 0.86)))
+                        .background(Theme.panelBackground)
+                        .shadow(color: .black.opacity(0.28), radius: 18, x: -4)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                // Only the active tab's file window holds an SFTP channel.
+                // Keying this invisible view by the owner id makes SwiftUI
+                // suspend the previous tree and sync the new one whenever the
+                // selected tab or workspace changes.
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .id(scope.lifecycleKey)
+                    .onAppear { scope.tree.sync(with: app) }
+                    .onDisappear { scope.tree.suspend() }
+            }
+            .animation(.easeOut(duration: 0.16), value: showsPanel)
+        }
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
+        if !app.showingCatalogSearch, app.isWorkspaceSelected {
+            BoardWorkspaceView()
+        } else if !app.showingCatalogSearch, let tab = app.selectedTab {
+            // The tab object owns showsSFTP/connectionState, so the tab content has to
+            // observe it directly: AppState only publishes the tab list, and mutating a
+            // tab in place would otherwise never re-render the workspace (the SFTP pane
+            // simply would not appear when toggled).
+            TabWorkspaceView(tab: tab)
+        } else {
+            StartPageView()
+        }
+    }
+
+    /// The same AppKit divider the workspace splits use. A SwiftUI drag gesture
+    /// measures in the handle's own space, which slides with the panel and feeds
+    /// every layout change back into the next measurement (the page shakes).
+    private func resizeHandle(panelWidth: CGFloat, maxWidth: CGFloat) -> some View {
+        BoardSplitHandle(
+            axis: .horizontal,
+            onBegin: { dragBaseWidth = panelWidth },
+            onMove: { delta in
+                viewer.panelWidth = FilePanelLayout.width(base: dragBaseWidth ?? panelWidth,
+                                                          delta: delta,
+                                                          maxWidth: maxWidth)
+            },
+            onEnd: { _ in dragBaseWidth = nil },
+            onReset: { viewer.panelWidth = FilePanelLayout.defaultWidth }
+        )
+        .frame(width: 7)
+        .help(L("拖动调整文件面板宽度"))
     }
 }
 
@@ -263,7 +353,7 @@ struct StartPageChipView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .modifier(TabRailChrome(selected: isSelected, hovering: hovering))
         .onHover { hovering = $0 }
-        .shortcutTip(L("起始页：所有主机和工作区"), keys: ["⇧⌘H", "⌘0"], align: .leading)
+        .shortcutTip(L("起始页：所有主机和工作区"), keys: ["⌘0"], align: .leading)
     }
 }
 
@@ -501,6 +591,7 @@ struct TerminalPane: View {
     @FocusState private var findFocused: Bool
 
     var body: some View {
+        let card = app.settings.terminalCardFrame
         ZStack(alignment: .topLeading) {
             TerminalContainer(
                 bridge: tab.bridge,
@@ -520,12 +611,25 @@ struct TerminalPane: View {
                 }
             )
             .id(tab.id)
-            // Text inset only: the terminal still fills the pane edge to edge (no card,
-            // no rounded corners), but the glyphs keep a small margin. The padding ring
-            // is painted in the terminal's own background colour so it reads as one surface.
+            .overlay {
+                if app.settings.commandBlockDividers {
+                    TerminalBlockOverlay(tab: tab)
+                }
+            }
+            // Text inset only: the glyphs keep a small margin. The padding ring
+            // is painted in the terminal's own background colour so it reads as
+            // one surface; with the card frame it becomes a rounded card.
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(Color(nsColor: TerminalPalette.background))
+            .clipShape(RoundedRectangle(cornerRadius: card ? 8 : 0, style: .continuous))
+            .overlay {
+                if card {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.cardStroke, lineWidth: 0.8)
+                        .allowsHitTesting(false)
+                }
+            }
 
             // The find bar owns the top edge while it is open.
             if app.settings.stickyCommandHeader, !showsFindBar {
@@ -551,7 +655,8 @@ struct TerminalPane: View {
                 .frame(width: 0, height: 0)
                 .opacity(0)
         }
-        .background(Color(nsColor: TerminalPalette.background))
+        .padding(card ? 8 : 0)
+        .background(card ? Theme.windowBackground : Color(nsColor: TerminalPalette.background))
     }
 
     private var findBar: some View {

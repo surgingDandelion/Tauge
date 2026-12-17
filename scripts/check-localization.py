@@ -19,7 +19,7 @@ TABLE = ROOT / "Sources" / "TaugeKit" / "Localization" / "en.json"
 # The loader itself contains a doc-comment example, not a UI string.
 SKIP_FILES = {"TaugeL10n.swift"}
 ALLOWED_IDENTICAL = {
-    "SFTP", "SSH", "HTTP", "SOCKS5", "SOCKS5h", "Termius", "Tauge",
+    "SFTP", "SSH", "HTTP", "SOCKS5", "SOCKS5h", "Termius", "Tauge", "Diff",
     "tmux", "vim", "htop", "Ctrl", "Esc", "Tab", "OK",
 }
 

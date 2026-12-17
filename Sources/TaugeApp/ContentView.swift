@@ -73,8 +73,6 @@ struct ContentView: View {
                     }
             case .commandConfirmation(let prompt):
                 CommandConfirmationPromptView(prompt: prompt).environmentObject(app)
-            case .editor(let context):
-                EditorView(context: context).environmentObject(app)
             }
         }
         .alert(item: $app.alert) { error in
@@ -95,7 +93,6 @@ struct ContentView: View {
                 if let prompt = app.hostKeyPrompt { return .hostKey(prompt) }
                 if let conflict = app.pendingConflict { return .conflict(conflict) }
                 if let prompt = app.commandConfirmationPrompt { return .commandConfirmation(prompt) }
-                if let context = app.editor { return .editor(context) }
                 if let host = app.editingHost { return .host(host) }
                 if let group = app.editingGroup { return .group(group) }
                 if let proxy = app.editingProxy { return .proxy(proxy) }
@@ -115,7 +112,6 @@ struct ContentView: View {
                 if app.passwordPrompt != nil { app.cancelPasswordPrompt() }
                 if app.hostKeyPrompt != nil { app.resolveHostKeyPrompt(.reject) }
                 if app.commandConfirmationPrompt != nil { app.resolveCommandConfirmation(false) }
-                app.editor = nil
                 app.editingHost = nil
                 app.editingGroup = nil
                 app.editingBoard = nil
@@ -146,6 +142,7 @@ struct ContentView: View {
 
 private struct AppChromeHeader: View {
     @EnvironmentObject private var app: AppState
+    @ObservedObject private var updater = UpdateController.shared
     @StateObject private var windowChrome = MainWindowChrome()
     @FocusState private var searchFocused: Bool
 
@@ -165,6 +162,11 @@ private struct AppChromeHeader: View {
                              selected: app.showingCatalogSearch) {
                     app.showCatalogSearch(initialQuery: app.isStartPageSelected && !app.startPageQuery.isEmpty
                                           ? app.startPageQuery : nil)
+                }
+                if updater.hasKnownUpdate {
+                    UpdateChromeButton(updater: updater) {
+                        updater.activateFromTitleBar()
+                    }
                 }
                 chromeButton("gearshape", title: L("设置…")) { app.showingSettings = true }
                 actionsMenu
@@ -266,6 +268,51 @@ private struct AppChromeHeader: View {
     }
 }
 
+/// Title bar update arrow, to the right of the search button. Hidden until a
+/// newer release has been detected; clicking it starts (or brings forward) the
+/// verified update.
+private struct UpdateChromeButton: View {
+    @ObservedObject var updater: UpdateController
+    let action: () -> Void
+    @ViewState private var hovering = false
+
+    private var title: String {
+        if let update = updater.update {
+            switch updater.phase {
+            case .failed:
+                return L("更新到 %@ 失败，点击查看", update.version.description)
+            case .downloading, .ready, .installing:
+                return L("正在更新到 %@", update.version.description)
+            default:
+                return L("发现新版本 %@，点击更新", update.version.description)
+            }
+        }
+        if updater.phase == .checking { return L("正在检查更新…") }
+        return L("检查更新…")
+    }
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(Theme.accent)
+                    .frame(width: 15, height: 15)
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 8.5, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 24, height: 24)
+            .background(hovering ? Theme.rowHover : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(Text(title))
+        .help(title)
+    }
+}
+
 /// One active dialog; ordering in `activeSheet` defines priority.
 private enum ActiveSheet: Identifiable {
     case host(SSHHost)
@@ -283,7 +330,6 @@ private enum ActiveSheet: Identifiable {
     case hostKey(HostKeyPrompt)
     case conflict(PendingConflict)
     case commandConfirmation(CommandConfirmationPrompt)
-    case editor(EditorContext)
 
     var id: String {
         switch self {
@@ -302,7 +348,6 @@ private enum ActiveSheet: Identifiable {
         case .hostKey(let prompt): return "hostKey-" + prompt.id.uuidString
         case .conflict(let conflict): return "conflict-" + conflict.id.uuidString
         case .commandConfirmation(let prompt): return "commandConfirmation-" + prompt.id.uuidString
-        case .editor(let context): return "editor-" + context.id.uuidString
         }
     }
 }

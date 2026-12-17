@@ -51,17 +51,6 @@ struct CommandConfirmationPrompt: Identifiable {
     let assessment: CommandRiskAssessment
 }
 
-/// A tiny in-app text editor for remote files below the configured size limit.
-struct EditorContext: Identifiable {
-    let id = UUID()
-    var tabID: UUID
-    /// Which remote pane the file came from; nil means the tab's main pane.
-    var paneID: UUID?
-    var path: String
-    var text: String
-    var isDirty = false
-}
-
 struct CommandPaletteItem: Identifiable {
     enum Kind { case host, action, recent }
     let id: String
@@ -166,6 +155,46 @@ final class AppState: ObservableObject {
     @Published var showingQuickCommands = false
     /// ⌘P session switcher overlay.
     @Published var showingSessionSwitcher = false
+    /// Bumped whenever a session's command state changes, so views that list
+    /// sessions (the rail) refresh without observing every tab.
+    @Published var sessionTick = 0
+    /// File windows by owner: tab id, workspace id, or the start page.
+    private var fileScopes: [UUID: FileScope] = [:]
+    /// Owner id of the start page. It has its own host sidebar, so the rail
+    /// stays hidden there.
+    static let startPageScopeID = UUID(uuidString: "00000000-0000-0000-0000-00000000F11E")!
+
+    /// The file window (rail and file panel) of whatever is showing. Each tab
+    /// and workspace owns one, so nothing is shared between them.
+    var fileScope: FileScope {
+        let id = currentFileScopeID
+        if let existing = fileScopes[id] { return existing }
+        pruneFileScopes()
+        let scope = FileScope(id: id,
+                              railVisible: id == Self.startPageScopeID ? false : settings.sessionRailVisible)
+        fileScopes[id] = scope
+        return scope
+    }
+
+    private var currentFileScopeID: UUID {
+        if showingCatalogSearch { return Self.startPageScopeID }
+        if isWorkspaceSelected, let id = selectedBoardID { return id }
+        if let id = selectedTabID { return id }
+        return Self.startPageScopeID
+    }
+
+    private func pruneFileScopes() {
+        var live = Set(tabs.map(\.id))
+        live.formUnion(openBoardIDs)
+        live.insert(Self.startPageScopeID)
+        fileScopes = fileScopes.filter { live.contains($0.key) }
+    }
+
+    /// Drops a tab's or workspace's file window and releases its SFTP channel.
+    func releaseFileScope(_ id: UUID) {
+        guard let scope = fileScopes.removeValue(forKey: id) else { return }
+        scope.tree.suspend()
+    }
     /// Query handed to the quick-command palette (used by tauge:// links).
     @Published var quickCommandPaletteQuery: String?
     @Published var showingBoardCreate = false
@@ -187,7 +216,6 @@ final class AppState: ObservableObject {
     @Published var hostKeyPrompt: HostKeyPrompt?
     @Published private(set) var pendingConflict: PendingConflict?
     @Published var commandConfirmationPrompt: CommandConfirmationPrompt?
-    @Published var editor: EditorContext?
 
     @Published private(set) var transfers: [TransferProgress] = []
     @Published var transferConflictPolicy: ConflictPolicy?
@@ -945,7 +973,7 @@ final class AppState: ObservableObject {
     var hasPresentedSheet: Bool {
         passwordPrompt != nil || hostKeyPrompt != nil || pendingConflict != nil || conflictSheetIsClosing
             || commandConfirmationPrompt != nil
-            || editor != nil || editingHost != nil || editingGroup != nil || editingBoard != nil || editingProxy != nil
+            || editingHost != nil || editingGroup != nil || editingBoard != nil || editingProxy != nil
             || showingKeyImporter || showingSettings || showingTransferCenter
             || showingBoardCreate || boardNamePrompt != nil || showingNewSFTPTab || termiusImport != nil
     }
@@ -1180,6 +1208,7 @@ final class AppState: ObservableObject {
         if let index = tabs.firstIndex(where: { $0.id == tab.id }) {
             tabs.remove(at: index)
         }
+        releaseFileScope(tab.id)
         if selectedTabID == tab.id {
             selectedTabID = tabs.last?.id
         }
@@ -1198,6 +1227,8 @@ final class AppState: ObservableObject {
         // pane stays blank with nothing to click.
         connectIfIdle(tab)
         scheduleTerminalFocus(0.05)
+        // The selected session owns the file tree.
+        sessionDidChange()
     }
 
     func selectTab(at index: Int) {
@@ -1216,7 +1247,7 @@ final class AppState: ObservableObject {
 
     /// Clears the tab/workspace selection so the start page shows: every host,
     /// every workspace. This is the only way back to the start page once tabs
-    /// exist, so it is on ⌘⇧H.
+    /// exist, so it is on ⌘0.
     func showStartPage() {
         showingCatalogSearch = false
         selectedTabID = nil
@@ -1264,8 +1295,8 @@ final class AppState: ObservableObject {
         applyAppearance()
     }
 
-    /// Remembers when the updater last reached GitHub. The timestamp is what
-    /// throttles the launch check to once a day; a manual check also refreshes
+    /// Remembers when the updater last reached GitHub. The timestamp throttles
+    /// automatic checks to once every 30 minutes; a manual check also refreshes
     /// it, so opening the update window always counts as a check.
     func recordUpdateCheck(_ date: Date = Date()) {
         settings.lastUpdateCheck = date

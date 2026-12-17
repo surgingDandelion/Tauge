@@ -615,6 +615,28 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var notificationThresholdSeconds: Int = 10
     /// Show the pinned command bar above the terminal while scrolled up.
     public var stickyCommandHeader: Bool = true
+    /// Frame a single tab's terminal as a rounded card on the window chrome.
+    public var terminalCardFrame: Bool = true
+    /// Dim workspace panes that do not have focus.
+    public var dimInactivePanes: Bool = true
+    /// Move keyboard focus to the workspace pane under the pointer.
+    public var focusFollowsMouse: Bool = false
+    /// Draw separators between command blocks and tint the ones that failed.
+    public var commandBlockDividers: Bool = false
+    /// Keep a vertical list of open tabs and panes beside the workspace.
+    public var sessionRailVisible: Bool = false
+    /// File tree follows the terminal's working directory (OSC 7).
+    public var followTerminalDirectory: Bool = true
+    /// Show Git branch and file status badges in the file tree and offer diffs.
+    public var fileTreeGitBadges: Bool = true
+    /// Open text files straight in edit mode instead of the read-only preview.
+    public var editorOpenInEditMode: Bool = false
+    /// Soft-wrap long lines in the preview and editor.
+    public var editorAutoWrap: Bool = true
+    /// Monospaced font size used by the preview and editor.
+    public var editorFontSize: Int = 12
+    /// Spaces per indent in the editor.
+    public var editorTabWidth: Int = 4
     public var telemetryEnabled: Bool = false
     /// Workspace presentation: "tabs" (one session at a time) or "board"
     /// (kanban of boards == host groups). Persisted so the choice survives.
@@ -671,6 +693,17 @@ public struct AppSettings: Codable, Sendable, Equatable {
         commandNotifications = (try? c.decodeIfPresent(Bool.self, forKey: .commandNotifications)) ?? commandNotifications
         notificationThresholdSeconds = (try? c.decodeIfPresent(Int.self, forKey: .notificationThresholdSeconds)) ?? notificationThresholdSeconds
         stickyCommandHeader = (try? c.decodeIfPresent(Bool.self, forKey: .stickyCommandHeader)) ?? stickyCommandHeader
+        terminalCardFrame = (try? c.decodeIfPresent(Bool.self, forKey: .terminalCardFrame)) ?? terminalCardFrame
+        dimInactivePanes = (try? c.decodeIfPresent(Bool.self, forKey: .dimInactivePanes)) ?? dimInactivePanes
+        focusFollowsMouse = (try? c.decodeIfPresent(Bool.self, forKey: .focusFollowsMouse)) ?? focusFollowsMouse
+        commandBlockDividers = (try? c.decodeIfPresent(Bool.self, forKey: .commandBlockDividers)) ?? commandBlockDividers
+        sessionRailVisible = (try? c.decodeIfPresent(Bool.self, forKey: .sessionRailVisible)) ?? sessionRailVisible
+        followTerminalDirectory = (try? c.decodeIfPresent(Bool.self, forKey: .followTerminalDirectory)) ?? followTerminalDirectory
+        fileTreeGitBadges = (try? c.decodeIfPresent(Bool.self, forKey: .fileTreeGitBadges)) ?? fileTreeGitBadges
+        editorOpenInEditMode = (try? c.decodeIfPresent(Bool.self, forKey: .editorOpenInEditMode)) ?? editorOpenInEditMode
+        editorAutoWrap = (try? c.decodeIfPresent(Bool.self, forKey: .editorAutoWrap)) ?? editorAutoWrap
+        editorFontSize = (try? c.decodeIfPresent(Int.self, forKey: .editorFontSize)) ?? editorFontSize
+        editorTabWidth = (try? c.decodeIfPresent(Int.self, forKey: .editorTabWidth)) ?? editorTabWidth
         telemetryEnabled = (try? c.decode(Bool.self, forKey: .telemetryEnabled)) ?? telemetryEnabled
         navigationMode = (try? c.decode(String.self, forKey: .navigationMode)) ?? navigationMode
         lastLocalDirectory = (try? c.decodeIfPresent(String.self, forKey: .lastLocalDirectory)) ?? lastLocalDirectory

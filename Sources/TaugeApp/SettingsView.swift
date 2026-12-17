@@ -226,7 +226,7 @@ struct SettingsView: View {
                     .labelsHidden()
                     .frame(width: 153)
                 }
-                toggleRow(L("侧边栏"), detail: L("显示起始页连接库（⌃⌘S）"),
+                toggleRow(L("侧边栏"), detail: L("显示起始页连接库（⌘B）"),
                           isOn: Binding(get: { app.settings.startPageSidebarVisible }, set: { app.toggleSidebar($0) }))
             }
             settingsGroup(L("会话")) {
@@ -251,7 +251,7 @@ struct SettingsView: View {
                           isOn: binding(\.stickyCommandHeader))
             }
             settingsGroup(L("更新与集成")) {
-                toggleRow(L("自动检查更新"), detail: L("每天检查一次 GitHub 发布"), isOn: binding(\.automaticallyChecksForUpdates))
+                toggleRow(L("自动检查更新"), detail: L("每半小时检查一次 GitHub 发布"), isOn: binding(\.automaticallyChecksForUpdates))
                 toggleRow(L("MCP 通道"),
                           detail: L("开启后，Tauge 提供本地 MCP 命令通道，复用当前主机目录、凭据库和 SSH 连接能力。"),
                           isOn: binding(\.mcpEnabled))
@@ -341,7 +341,54 @@ struct SettingsView: View {
                     }
                 }
             }
+            settingsGroup(L("会话与命令块")) {
+                toggleRow(L("终端卡片边框"), detail: L("把单个标签的终端放进圆角卡片，留出窗口边距。"),
+                          isOn: binding(\.terminalCardFrame))
+                toggleRow(L("非活动窗格变暗"), detail: L("工作区里没有焦点的窗格整体变暗，突出当前窗格。"),
+                          isOn: binding(\.dimInactivePanes))
+                toggleRow(L("鼠标悬停聚焦窗格"), detail: L("指针移到哪个窗格，键盘焦点就跟到哪个窗格。"),
+                          isOn: binding(\.focusFollowsMouse))
+                toggleRow(L("命令分隔线"), detail: L("在每条命令之间画分隔线，失败的命令块标红。需要远程 shell 的命令标记。"),
+                          isOn: binding(\.commandBlockDividers))
+                toggleRow(L("竖向会话栏"), detail: L("在左侧常驻列出所有标签和窗格，显示状态、目录和正在运行的命令（⌘B）。"),
+                          isOn: sessionRailBinding)
+            }
+            settingsGroup(L("文件树与编辑器")) {
+                toggleRow(L("文件树跟随终端目录"), detail: L("终端里 cd 到别的目录后，左侧文件树自动换根。"),
+                          isOn: binding(\.followTerminalDirectory))
+                toggleRow(L("显示 Git 状态"), detail: L("在文件树里显示分支和文件状态角标，并为变更文件提供只读 Diff。"),
+                          isOn: binding(\.fileTreeGitBadges))
+                toggleRow(L("打开文本文件直接编辑"), detail: L("关闭时先显示只读预览，再点“编辑”进入编辑。"),
+                          isOn: binding(\.editorOpenInEditMode))
+                toggleRow(L("自动换行"), detail: L("预览和编辑器里的长行自动折行。"),
+                          isOn: binding(\.editorAutoWrap))
+                row(L("编辑器字号")) {
+                    Picker(L("编辑器字号"), selection: binding(\.editorFontSize)) {
+                        ForEach([11, 12, 13, 14, 15, 16], id: \.self) { size in
+                            Text("\(size) pt").tag(size)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 100)
+                }
+                row(L("缩进宽度")) {
+                    Picker(L("缩进宽度"), selection: binding(\.editorTabWidth)) {
+                        ForEach([2, 4, 8], id: \.self) { width in
+                            Text("\(width)").tag(width)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 100)
+                }
+            }
         }
+    }
+
+    private var sessionRailBinding: Binding<Bool> {
+        Binding(
+            get: { app.fileScope.railVisible },
+            set: { app.toggleSessionRail($0) }
+        )
     }
 
     private func appearanceSample(_ appearance: AppearanceChoice) -> some View {
@@ -450,7 +497,7 @@ struct SettingsView: View {
                 toggleRow(L("复制"), detail: L("选中即复制"), isOn: binding(\.copyOnSelect))
                 toggleRow(L("粘贴"), detail: L("多行粘贴前确认"), isOn: binding(\.confirmMultilinePaste))
                 toggleRow(L("命令广播"),
-                          detail: L("开启后，在任一窗格输入的内容会同时发送给其他已连接窗格。默认关闭，工作区标题栏的「广播」开关可以随时切换（⌥⌘B）。"),
+                          detail: L("开启后，在任一窗格输入的内容会同时发送给其他已连接窗格。默认关闭，工作区标题栏的「广播」开关可以随时切换。"),
                           isOn: binding(\.broadcastInput))
             }
         }

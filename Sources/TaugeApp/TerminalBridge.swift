@@ -18,9 +18,20 @@ final class TerminalBridge: TerminalViewDelegate {
     private var oscScanner = TerminalOSCScanner()
     private static let maxCopiedOutputRows = 5000
 
+    private struct WeakHost {
+        weak var host: TerminalViewHost?
+    }
+    /// Every SwiftUI host currently registered for this bridge. A tab switch can
+    /// briefly create a replacement host before dismantling the old one; the
+    /// registry lets the terminal stay in a live host and move only when that
+    /// host really goes away.
+    private var hosts: [WeakHost] = []
+
     /// Focus and search only target a mounted view, not an offscreen emulator.
     var view: TaugeTerminalView? {
-        guard let terminal, terminal.superview is TerminalViewHost else { return nil }
+        guard let terminal,
+              let host = terminal.superview as? TerminalViewHost,
+              !host.isDismantled else { return nil }
         return terminal
     }
 
@@ -79,12 +90,71 @@ final class TerminalBridge: TerminalViewDelegate {
         }
     }
 
+    // MARK: - Host attachment
+
+    /// Registers a SwiftUI host for this bridge and mounts the terminal into
+    /// whichever live host should own it.
+    func adoptHost(_ host: TerminalViewHost) {
+        pruneHosts()
+        if !hosts.contains(where: { $0.host === host }) {
+            hosts.append(WeakHost(host: host))
+        }
+        reconcileHosts(preferring: host.window != nil ? host : nil)
+    }
+
+    /// Called when SwiftUI dismantles a host.
+    func releaseHost(_ host: TerminalViewHost) {
+        if terminal?.superview === host {
+            host.detachTerminal()
+        }
+        hosts.removeAll { $0.host == nil || $0.host === host }
+        reconcileHosts()
+    }
+
+    /// Called when a host moves into or out of a window, or is resized.
+    func hostWindowChanged(_ host: TerminalViewHost) {
+        reconcileHosts(preferring: host.window != nil ? host : nil)
+    }
+
+    private func pruneHosts() {
+        hosts.removeAll { entry in
+            guard let host = entry.host else { return true }
+            return host.isDismantled
+        }
+    }
+
+    private func reconcileHosts(preferring preferred: TerminalViewHost? = nil) {
+        pruneHosts()
+        guard let terminal else { return }
+        let live = hosts.compactMap(\.host)
+        // Only a host that is part of a window displays the terminal. Hosts
+        // SwiftUI has created but not attached yet wait for viewDidMoveToWindow
+        // instead of pulling the terminal out of the visible one.
+        let windowHosts = live.filter { $0.window != nil }
+        let owner = terminal.superview as? TerminalViewHost
+        if let owner, owner.window != nil, live.contains(where: { $0 === owner }) {
+            return
+        }
+        let target: TerminalViewHost?
+        if let preferred, preferred.window != nil, live.contains(where: { $0 === preferred }) {
+            target = preferred
+        } else {
+            target = windowHosts.first
+        }
+        if let target {
+            target.adopt(terminal)
+        } else if terminal.superview is TerminalViewHost {
+            terminal.removeFromSuperview()
+        }
+    }
+
     func close() {
         terminal?.terminalDelegate = nil
         terminal?.removeFromSuperview()
         terminal?.updateUiClosed()
         terminal = nil
         appliedSettings = nil
+        hosts.removeAll()
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -181,6 +251,23 @@ final class TerminalBridge: TerminalViewDelegate {
 
     func scrollToBottom() {
         view?.scroll(toPosition: 1)
+    }
+
+    /// Visible bands for the command-block overlay, in the terminal view's
+    /// coordinate space (origin at the top of the view).
+    func blockOverlayBands(blocks: [TerminalCommandBlock], viewHeight: CGFloat) -> [CommandBlockBand] {
+        guard let terminal = view, viewHeight > 0 else { return [] }
+        guard let bounds = terminal.terminalContentSnapshot(region: .rows(0..<0)) else { return [] }
+        let rows = bounds.inputState.dimensions.rows
+        let frame = terminal.getOptimalFrameSize()
+        guard rows > 0, frame.height > 0 else { return [] }
+        let lineHeight = frame.height / CGFloat(rows)
+        let topRow = viewportTopRow() ?? bounds.liveTopRow
+        let mapped = blocks.map { ($0.startRow, $0.endRow, ($0.exitCode ?? 0) != 0) }
+        return CommandBlockLayout.bands(blocks: mapped,
+                                        viewportTopRow: topRow,
+                                        lineHeight: lineHeight,
+                                        viewHeight: viewHeight)
     }
 
     /// Scrolls the viewport so the given scroll-invariant row is at the top.
@@ -338,30 +425,62 @@ final class TaugeTerminalView: TerminalView {
     }
 }
 
-/// SwiftUI owns this wrapper, not the terminal subview. Mounting elsewhere
-/// transfers the same view; tearing down the old host cannot detach it again.
+/// SwiftUI owns this wrapper, not the terminal subview. The bridge registers
+/// every live host, so a replacement host created during a tab switch never
+/// steals the terminal from a host that is still on screen, and dismantling a
+/// host hands the terminal to whichever host survives.
 final class TerminalViewHost: NSView {
     var onSend: ((Data) -> Void)?
     var onFilesDropped: (([URL]) -> Void)?
     var onFocus: (() -> Void)?
 
+    private(set) var isDismantled = false
+    weak var bridge: TerminalBridge?
+
     private var terminal: TaugeTerminalView? { subviews.first as? TaugeTerminalView }
 
-    func mount(_ view: TaugeTerminalView) {
-        guard view.superview !== self else { return }
-        unmount()
-        view.removeFromSuperview()
-        addSubview(view)
+    /// Points this host at the bridge it currently represents. A host reused by
+    /// SwiftUI for another tab releases the previous bridge first.
+    func connect(to bridge: TerminalBridge?) {
+        guard self.bridge !== bridge else { return }
+        let previous = self.bridge
+        self.bridge = bridge
+        previous?.releaseHost(self)
+    }
+
+    func adopt(_ view: TaugeTerminalView) {
+        guard !isDismantled else { return }
+        if view.superview !== self {
+            view.removeFromSuperview()
+            addSubview(view)
+        }
         fitTerminal()
     }
 
-    func unmount() {
+    func detachTerminal() {
         terminal?.removeFromSuperview()
+    }
+
+    func dismantle() {
+        guard !isDismantled else { return }
+        isDismantled = true
+        let previous = bridge
+        bridge = nil
+        previous?.releaseHost(self)
+        detachTerminal()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard !isDismantled else { return }
+        fitTerminal()
+        bridge?.hostWindowChanged(self)
     }
 
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         super.resizeSubviews(withOldSize: oldSize)
         fitTerminal()
+        bridge?.hostWindowChanged(self)
     }
 
     private func fitTerminal() {
@@ -386,14 +505,17 @@ struct TerminalContainer: NSViewRepresentable {
     }
 
     func updateNSView(_ host: TerminalViewHost, context: Context) {
+        guard !host.isDismantled else { return }
+        host.connect(to: bridge)
         host.onSend = onSend
         host.onFilesDropped = onFilesDropped
         host.onFocus = onFocus
-        host.mount(bridge.prepare(settings: settings, columns: initialColumns, rows: initialRows))
+        _ = bridge.prepare(settings: settings, columns: initialColumns, rows: initialRows)
+        bridge.adoptHost(host)
     }
 
     static func dismantleNSView(_ host: TerminalViewHost, coordinator: Void) {
-        host.unmount()
+        host.dismantle()
     }
 }
 

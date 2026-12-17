@@ -74,6 +74,12 @@ the current Tauge data directory before opening them.
   folders.
 - Transfers can be paused, resumed after a dropped connection, and retried.
   Conflicts can overwrite, skip, rename, or keep the newer file.
+- The Files tab of the left rail is the focused session's remote file tree and
+  follows the terminal's directory. Clicking a file opens it beside the terminal
+  with syntax highlighting, Markdown and image previews, in-place editing that
+  writes back to the remote, and a check for outside changes before saving. In a
+  Git repository the tree shows the branch and status badges and offers a
+  read-only diff.
 
 ### Several servers in one workspace
 
@@ -112,6 +118,9 @@ the current Tauge data directory before opening them.
 - Export a workspace as a credential-free template file, or import one.
 - Closing the window or quitting first summarises running commands, active
   transfers and unsaved workspaces.
+- The terminal sits in a rounded card and unfocused workspace panes are
+  dimmed. Settings → Appearance → Sessions & Blocks also offers command block
+  dividers, focus-follows-mouse and a vertical session rail (`⌥⌘S`).
 - A menu-bar item for opening the window, starting a terminal or SFTP tab, and
   checking transfers.
 - English and Simplified Chinese, switchable at runtime.

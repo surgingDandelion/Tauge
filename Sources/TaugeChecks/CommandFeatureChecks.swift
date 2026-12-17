@@ -198,6 +198,35 @@ func runCommandFeatureChecks() {
         expectEqual(decoded.tags, [], "JSON without tags decodes")
     }
 
+    // MARK: - Command block layout
+
+    run("command block bands map rows onto the viewport") {
+        let blocks: [(startRow: Int, endRow: Int, failed: Bool)] = [
+            (8, 12, true),    // starts above the viewport
+            (10, 12, false),  // fully visible
+            (13, 20, true),   // clipped at the bottom
+            (21, 40, false)   // entirely below
+        ]
+        let bands = CommandBlockLayout.bands(blocks: blocks, viewportTopRow: 10, lineHeight: 20, viewHeight: 100)
+        expectEqual(bands, [CommandBlockBand(id: 8, top: 0, height: 60, failed: true, showsDivider: false),
+                            CommandBlockBand(id: 10, top: 0, height: 60, failed: false, showsDivider: true),
+                            CommandBlockBand(id: 13, top: 60, height: 40, failed: true, showsDivider: true)],
+                    "bands are clipped to the viewport and keep their failure flag")
+        expect(CommandBlockLayout.bands(blocks: [], viewportTopRow: 0, lineHeight: 20, viewHeight: 100).isEmpty,
+               "no blocks, no bands")
+        expect(CommandBlockLayout.bands(blocks: blocks, viewportTopRow: 10, lineHeight: 0, viewHeight: 100).isEmpty,
+               "unknown row height produces nothing")
+    }
+
+    run("design settings default and decode with defaults") {
+        let defaults = AppSettings()
+        expect(defaults.terminalCardFrame && defaults.dimInactivePanes, "card frame and dimming are on by default")
+        expect(!defaults.focusFollowsMouse && !defaults.commandBlockDividers && !defaults.sessionRailVisible,
+               "mouse focus, block dividers and the session rail are opt-in")
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        expectEqual(decoded, defaults, "settings without the new keys decode to the defaults")
+    }
+
     // MARK: - Quit summary
 
     run("quit summary only asks when something would be lost") {

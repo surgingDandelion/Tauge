@@ -133,6 +133,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                       at: event.timestamp)
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let app = AppState.shared
+            // ⌘S saves the file being edited; with nothing to save it keeps its
+            // usual meaning (workspace save).
+            if flags == .command, event.charactersIgnoringModifiers == "s" {
+                let viewer = app.fileScope.viewer
+                if viewer.visible, let file = viewer.activeFile, file.isEditing, file.isDirty {
+                    viewer.requestSave(fileID: file.id)
+                    return nil
+                }
+            }
+            // ⌘B is handled here rather than only in the menu so it fires from
+            // anywhere, whatever has keyboard focus.
+            if flags == .command, event.charactersIgnoringModifiers == "b" {
+                app.toggleSidebarOrRail()
+                return nil
+            }
             if flags == .command, event.charactersIgnoringModifiers == "w" {
                 if app.showingCatalogSearch, !app.hasPresentedSheet {
                     app.dismissCatalogSearch()
@@ -461,7 +476,6 @@ struct TaugeCommands: Commands {
                     app.duplicateHost(host)
                 }
             }
-            .keyboardShortcut("d", modifiers: .command)
             .disabled(app.selectedSidebarHost == nil && app.selectedTab == nil)
             Button(L("新建分组")) { app.beginNewGroup() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -537,20 +551,18 @@ struct TaugeCommands: Commands {
             Button(L("传输中心")) { app.showingTransferCenter = true }
                 .keyboardShortcut("j", modifiers: [.command, .shift])
             Divider()
-            Button(L("起始页")) { app.showStartPage() }
-                .keyboardShortcut("h", modifiers: [.command, .shift])
             Button(L("新建工作区…")) { app.promptCreateBoard() }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
             Divider()
+            // Broadcast is a workspace tool-strip control; it keeps a menu entry
+            // for discoverability but no shortcut of its own.
             Button(app.settings.broadcastInput ? L("关闭命令广播") : L("开启命令广播")) {
                 app.toggleBroadcastingInput()
             }
-            .keyboardShortcut("b", modifiers: [.command, .option])
             .disabled(!app.isWorkspaceSelected || app.boardSessions.isEmpty)
             Divider()
-            Button(app.settings.startPageSidebarVisible ? L("隐藏侧边栏") : L("显示侧边栏")) { app.toggleSidebar() }
-                .keyboardShortcut("s", modifiers: [.command, .control])
-                .disabled(!app.isStartPageSelected)
+            Button(L("显示/隐藏侧边栏")) { app.toggleSidebarOrRail() }
+                .keyboardShortcut("b", modifiers: .command)
             Divider()
             Button(L("全部分组展开/折叠")) {
                 app.searchText = ""

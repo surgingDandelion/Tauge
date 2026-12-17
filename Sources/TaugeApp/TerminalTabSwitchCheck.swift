@@ -17,7 +17,9 @@ enum TerminalTabSwitchCheck {
             print(sftpFailure.map { "FAIL terminal SFTP toggle: \($0)" } ?? "ok terminal SFTP toggle")
             let directoryFailure = await checkDirectoryReport()
             print(directoryFailure.map { "FAIL terminal directory report: \($0)" } ?? "ok terminal directory report")
-            exit(tabFailure == nil && sftpFailure == nil && directoryFailure == nil ? 0 : 1)
+            let hostFailure = await checkHostOwnership()
+            print(hostFailure.map { "FAIL terminal host ownership: \($0)" } ?? "ok terminal host ownership")
+            exit(tabFailure == nil && sftpFailure == nil && directoryFailure == nil && hostFailure == nil ? 0 : 1)
         }
         app.run()
         exit(1)
@@ -146,6 +148,74 @@ enum TerminalTabSwitchCheck {
         guard reported == [directory], tab.snapshot.terminalDirectory == directory,
               tab.snapshot.lastRemoteDirectory == "/sftp" else {
             return "expected one terminal report and an independent SFTP path, got \(reported), SFTP \(tab.remote.path)"
+        }
+        return nil
+    }
+
+    /// A SwiftUI update can create a replacement host before dismantling the
+    /// old one. The terminal must never move into a host that is about to be
+    /// torn down, and dismantling the owner must hand it to a surviving host.
+    private static func checkHostOwnership() async -> String? {
+        let bridge = TerminalBridge()
+        let settings = AppSettings()
+        let terminal = bridge.prepare(settings: settings, columns: 100, rows: 30)
+        defer { bridge.close() }
+
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 500),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let root = NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
+        window.contentView = root
+
+        let first = TerminalViewHost(frame: root.bounds)
+        root.addSubview(first)
+        first.connect(to: bridge)
+        bridge.adoptHost(first)
+        guard terminal.superview === first, bridge.view === terminal else {
+            return "terminal did not mount in its first host"
+        }
+
+        let replacement = TerminalViewHost(frame: root.bounds)
+        root.addSubview(replacement)
+        replacement.connect(to: bridge)
+        bridge.adoptHost(replacement)
+        guard terminal.superview === first, bridge.view === terminal else {
+            return "a replacement host stole the terminal from the live host"
+        }
+
+        first.dismantle()
+        guard terminal.superview === replacement, bridge.view === terminal else {
+            return "dismantling the owner did not hand the terminal to the surviving host"
+        }
+
+        let onscreen = TerminalViewHost(frame: root.bounds)
+        root.addSubview(onscreen)
+        onscreen.connect(to: bridge)
+        bridge.adoptHost(onscreen)
+        guard terminal.superview === replacement else {
+            return "an additional on-screen host stole the terminal"
+        }
+        replacement.removeFromSuperview()
+        guard terminal.superview === onscreen, bridge.view === terminal else {
+            return "terminal did not follow the host that stayed in the window"
+        }
+
+        let other = TerminalBridge()
+        let otherSettings = AppSettings()
+        let otherTerminal = other.prepare(settings: otherSettings, columns: 100, rows: 30)
+        defer { other.close() }
+        onscreen.connect(to: other)
+        _ = other.prepare(settings: otherSettings, columns: 100, rows: 30)
+        other.adoptHost(onscreen)
+        guard terminal.superview == nil, bridge.view == nil else {
+            return "reusing a host left the previous bridge's terminal attached"
+        }
+        guard otherTerminal.superview === onscreen, other.view === otherTerminal else {
+            return "a reused host did not mount the new bridge's terminal"
+        }
+
+        onscreen.dismantle()
+        guard otherTerminal.superview == nil, other.view == nil else {
+            return "dismantling the last host did not unmount the terminal"
         }
         return nil
     }

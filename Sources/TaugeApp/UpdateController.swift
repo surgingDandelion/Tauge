@@ -27,9 +27,13 @@ final class UpdateController: ObservableObject {
     /// Smoothed rate from DownloadRateMeter, in bytes per second.
     @Published private(set) var downloadSpeed: Double = 0
 
+    /// Background checks run every 30 minutes while automatic checks are on.
+    static let automaticCheckInterval: TimeInterval = 30 * 60
+
     private var rateMeter = DownloadRateMeter()
     private var checkTask: Task<Void, Never>?
     private var installTask: Task<Void, Never>?
+    private var automaticTask: Task<Void, Never>?
     private var windowController: UpdateWindowController?
 
     private init() {
@@ -37,6 +41,32 @@ final class UpdateController: ObservableObject {
     }
 
     var currentVersion: String { TaugeAppInfo.version }
+
+    /// True once a newer release has been found and until a later check
+    /// reports this build is current. Drives the title bar's up-arrow badge.
+    var hasKnownUpdate: Bool { update != nil }
+
+    /// What clicking the title bar update icon should do. Kept separate from
+    /// the view so the behavior for every phase is covered by self-checks.
+    enum TitleBarAction: Equatable {
+        case check
+        case showProgress
+        case install
+        case retry
+    }
+
+    static func titleBarAction(phase: Phase, hasUpdate: Bool) -> TitleBarAction {
+        switch phase {
+        case .available:
+            return hasUpdate ? .install : .check
+        case .failed:
+            return hasUpdate ? .retry : .showProgress
+        case .downloading, .ready, .installing, .checking:
+            return .showProgress
+        case .idle, .upToDate:
+            return .check
+        }
+    }
 
     var isBusy: Bool {
         switch phase {
@@ -69,16 +99,31 @@ final class UpdateController: ObservableObject {
     // MARK: - Checking
 
     func scheduleAutomaticCheck() {
-        let settings = AppState.shared.settings
-        guard settings.automaticallyChecksForUpdates else { return }
-        if let last = settings.lastUpdateCheck, Date().timeIntervalSince(last) < 86_400 { return }
-        Task { [weak self] in
+        automaticTask?.cancel()
+        automaticTask = Task { [weak self] in
+            // Let window and terminal restoration settle before the first check.
             try? await Task.sleep(nanoseconds: 8_000_000_000)
-            guard let self, !Task.isCancelled else { return }
-            let current = AppState.shared.settings
-            guard current.automaticallyChecksForUpdates else { return }
-            if let last = current.lastUpdateCheck, Date().timeIntervalSince(last) < 86_400 { return }
-            self.checkForUpdates(manual: false)
+            while !Task.isCancelled {
+                guard let self else { return }
+                let settings = AppState.shared.settings
+                guard settings.automaticallyChecksForUpdates else {
+                    // Re-check the setting periodically so turning it on takes
+                    // effect without relaunching the app.
+                    try? await Task.sleep(nanoseconds: 60_000_000_000)
+                    continue
+                }
+                let interval = Self.automaticCheckInterval
+                let elapsed = settings.lastUpdateCheck.map { Date().timeIntervalSince($0) } ?? .infinity
+                if elapsed >= interval {
+                    self.checkForUpdates(manual: false)
+                    // Wait a full interval after an attempt. A failed check does
+                    // not record lastUpdateCheck, so this prevents spinning.
+                    try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                } else {
+                    let wait = max(1, interval - elapsed)
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                }
+            }
         }
     }
 
@@ -94,7 +139,7 @@ final class UpdateController: ObservableObject {
             do {
                 let result = try await TaugeUpdateService.shared.checkForUpdate(currentVersion: self.currentVersion)
                 try Task.checkCancellation()
-                self.apply(result, manual: manual)
+                self.apply(result)
             } catch is CancellationError {
                 if manual, self.phase == .checking { self.phase = .idle }
             } catch {
@@ -103,7 +148,7 @@ final class UpdateController: ObservableObject {
         }
     }
 
-    private func apply(_ result: TaugeUpdateCheck, manual: Bool) {
+    private func apply(_ result: TaugeUpdateCheck) {
         let now = Date()
         lastCheck = now
         AppState.shared.recordUpdateCheck(now)
@@ -114,7 +159,9 @@ final class UpdateController: ObservableObject {
         case .available(let update):
             self.update = update
             phase = .available
-            if !manual { presentWindow() }
+            // Background checks stay quiet: the title bar badge is the signal
+            // and the user starts the install by clicking it. Manual checks
+            // already opened the update window.
         }
     }
 
@@ -122,8 +169,32 @@ final class UpdateController: ObservableObject {
         if manual {
             errorMessage = error.localizedDescription
             phase = .failed
+        } else if update != nil {
+            // Keep a known update actionable when a later background check
+            // hits a network error; the title bar badge should stay useful.
+            phase = .available
         } else {
             phase = .idle
+        }
+    }
+
+    // MARK: - Title bar entry point
+
+    /// Clicking the title bar update icon: installs a known update right away
+    /// (with the progress window in front), retries a failed install, brings
+    /// an in-flight update forward, or runs a normal manual check.
+    func activateFromTitleBar() {
+        switch Self.titleBarAction(phase: phase, hasUpdate: update != nil) {
+        case .install:
+            presentWindow()
+            downloadAndInstall()
+        case .retry:
+            presentWindow()
+            retry()
+        case .showProgress:
+            presentWindow()
+        case .check:
+            checkForUpdates(manual: true)
         }
     }
 

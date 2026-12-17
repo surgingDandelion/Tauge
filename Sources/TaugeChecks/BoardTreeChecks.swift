@@ -189,14 +189,26 @@ func runBoardTreeChecks() {
         expectEqual(tracker.delta(to: CGPoint(x: 10, y: 10), axis: .horizontal), nil, "no delta without a start")
 
         tracker.begin(at: CGPoint(x: 400, y: 300))
-        expectEqual(tracker.delta(to: CGPoint(x: 460, y: 300), axis: .horizontal), 60, "horizontal drag follows x")
+        expectEqual(tracker.delta(to: CGPoint(x: 460, y: 300), axis: .horizontal), 60, "dragging right grows the first pane")
+        expectEqual(tracker.delta(to: CGPoint(x: 340, y: 300), axis: .horizontal), -60, "dragging left shrinks the first pane")
         expectEqual(tracker.delta(to: CGPoint(x: 460, y: 300), axis: .vertical), 0, "horizontal drag ignores y")
 
+        // Window y points up, so a stacked split counts downwards as positive.
         tracker.begin(at: CGPoint(x: 400, y: 300))
-        expectEqual(tracker.delta(to: CGPoint(x: 400, y: 340), axis: .vertical), 40, "vertical drag follows y")
-        expectEqual(tracker.delta(to: CGPoint(x: 340, y: 340), axis: .vertical), 40, "vertical drag ignores x")
+        expectEqual(tracker.delta(to: CGPoint(x: 400, y: 260), axis: .vertical), 40, "dragging down grows the first pane")
+        expectEqual(tracker.delta(to: CGPoint(x: 400, y: 340), axis: .vertical), -40, "dragging up shrinks the first pane")
+        expectEqual(tracker.delta(to: CGPoint(x: 340, y: 260), axis: .vertical), 40, "vertical drag ignores x")
 
         tracker.end()
         expectEqual(tracker.isTracking, false, "a finished drag forgets its origin")
+    }
+
+    run("file panel width follows its divider") {
+        expectEqual(FilePanelLayout.width(base: 460, delta: 40, maxWidth: 800), 420, "divider moving right narrows the panel")
+        expectEqual(FilePanelLayout.width(base: 460, delta: -40, maxWidth: 800), 500, "divider moving left widens the panel")
+        expectEqual(FilePanelLayout.width(base: 460, delta: -2000, maxWidth: 800), 800, "width stops at the available space")
+        expectEqual(FilePanelLayout.width(base: 460, delta: 2000, maxWidth: 800), FilePanelLayout.minimumWidth, "width stops at the minimum")
+        expectEqual(FilePanelLayout.width(base: 460, delta: -2000, maxWidth: 100), FilePanelLayout.minimumWidth,
+                    "the minimum wins over a tiny available width")
     }
 }

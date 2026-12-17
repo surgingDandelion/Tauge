@@ -415,54 +415,12 @@ extension AppState {
 
     // MARK: - Built-in editor
 
+    /// Opens a remote file in the right-hand viewer (preview, editor and diff).
+    /// The SFTP pane's edit button and the file tree both come through here.
     func openEditor(_ entry: FileEntry, in tab: TerminalTab, pane: RemoteBrowserModel? = nil) {
         let target = pane ?? tab.remote
-        guard entry.kind == .file else { return }
-        guard entry.size <= Int64(settings.editorMaxFileSize) else {
-            presentMessage(L("文件过大"), L("该文件超过内置编辑器上限（") + String(settings.editorMaxFileSize / 1024 / 1024) + " MB）。",
-                           suggestion: L("请使用外部编辑器或先把文件下载到本地。"))
-            return
-        }
-        guard let client = target.client else { return }
-        Task {
-            do {
-                let data = try await client.readFile(entry.path)
-                var text = String(data: data, encoding: .utf8)
-                if text == nil {
-                    text = String(data: data, encoding: tab.encoding.stringEncoding)
-                }
-                guard let text else {
-                    await MainActor.run {
-                        self.presentMessage(L("无法预览"), L("该文件不是文本文件或以不支持的编码保存。"))
-                    }
-                    return
-                }
-                await MainActor.run {
-                    self.editor = EditorContext(tabID: tab.id, paneID: target.id, path: entry.path, text: text)
-                }
-            } catch {
-                await MainActor.run { self.present(error, title: L("读取文件失败")) }
-            }
-        }
-    }
-
-    func saveEditor() {
-        guard let context = editor, let tab = tabs.first(where: { $0.id == context.tabID }) else { return }
-        let pane = tab.allRemotes.first(where: { $0.id == context.paneID }) ?? tab.remote
-        guard let client = pane.client else { return }
-        let data = Data(context.text.utf8)
-        Task {
-            do {
-                try await client.writeFile(context.path, data: data)
-                await MainActor.run {
-                    self.editor = nil
-                    self.presentMessage(L("已保存"), L("文件 ") + context.path + L(" 已写入远端。"))
-                }
-                await pane.refresh()
-            } catch {
-                await MainActor.run { self.present(error, title: L("保存失败")) }
-            }
-        }
+        fileScope.viewer.open(entry: entry, tab: tab, client: target.client,
+                              startEditing: settings.editorOpenInEditMode)
     }
 
     // MARK: - Catalog import / export

@@ -90,6 +90,47 @@ extension AppState {
         }
     }
 
+    /// Toggles whether the file tree follows the terminal's working directory.
+    func updateFollowTerminal(_ enabled: Bool) {
+        guard settings.followTerminalDirectory != enabled else { return }
+        var updated = settings
+        updated.followTerminalDirectory = enabled
+        updateSettings(updated)
+    }
+
+    /// Called by sessions when their command state changes.
+    func sessionDidChange() {
+        sessionTick &+= 1
+        // The current file window's tree follows the active session even when
+        // its rail is hidden, so diff and Git badges stay available.
+        fileScope.tree.sync(with: self)
+    }
+
+    /// ⌘B: the left sidebar of whatever is showing — the host list on the
+    /// start page, the session/file rail in a tab or workspace. One shortcut
+    /// for "the sidebar", so there is nothing to remember per view.
+    func toggleSidebarOrRail() {
+        if isStartPageSelected {
+            toggleSidebar()
+        } else {
+            toggleSessionRail()
+        }
+    }
+
+    /// Shows or hides the rail of the current tab or workspace. The choice is
+    /// also remembered as the default for tabs opened later.
+    func toggleSessionRail(_ visible: Bool? = nil) {
+        let scope = fileScope
+        let next = visible ?? !scope.railVisible
+        guard next != scope.railVisible else { return }
+        scope.railVisible = next
+        if settings.sessionRailVisible != next {
+            var updated = settings
+            updated.sessionRailVisible = next
+            updateSettings(updated)
+        }
+    }
+
     func dismissSessionSwitcher() {
         guard showingSessionSwitcher else { return }
         showingSessionSwitcher = false
@@ -185,9 +226,14 @@ extension AppState {
         showingSessionSwitcher = false
         if let boardID = item.boardID {
             if currentBoard?.id != boardID {
-                openBoardTab(boardID, connect: true)
+                openBoardTab(boardID, connect: false)
             }
             focusBoardPane(item.id)
+            // Only the pane that was picked dials; the rest of the workspace
+            // stays as it was.
+            if let session = boardSession(id: item.id), !session.connectionState.isConnected {
+                connectBoardSession(session)
+            }
             scheduleTerminalFocus(0.05)
             return
         }

@@ -7,7 +7,8 @@ import TaugeKit
 /// command as a quick command and the new settings.
 ///
 /// Run with: Tauge --verify-command-features
-/// No SSH connections or user data are used: nothing in here dials a host.
+/// No user data is used. The only connection attempt goes to the loopback
+/// discard port (127.0.0.1:9), which is refused immediately.
 @MainActor
 enum CommandFeatureSelfTest {
     static func run() -> Never {
@@ -127,6 +128,157 @@ enum CommandFeatureSelfTest {
             let reloaded = try store.settings()
             expect(reloaded.commandNotifications == false && reloaded.stickyCommandHeader == false
                    && reloaded.notificationThresholdSeconds == 30, "new settings persist")
+
+            // Session rail and the tick that keeps its rows current.
+            app.toggleSessionRail(true)
+            expect(app.fileScope.railVisible, "session rail can be turned on")
+            app.toggleSessionRail(false)
+            expect(!app.fileScope.railVisible, "session rail can be turned off")
+            let tick = app.sessionTick
+            sessionA.handleOSCEvent(.commandStarted(command: "sleep 1"))
+            sessionA.handleOSCEvent(.commandFinished(exitCode: 0))
+            expect(app.sessionTick > tick, "command state changes bump the session tick")
+
+            // Block overlay geometry on a real terminal view: the row height
+            // comes from SwiftTerm, so this is the part a unit check cannot cover.
+            let overlayTab = TerminalTab(host: hostA, localFiles: app.environment.localFiles)
+            let hostView = TerminalViewHost(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+            let hostWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+            hostWindow.contentView = hostView
+            defer { hostWindow.close() }
+            let terminalView = overlayTab.bridge.prepare(settings: app.settings, columns: 80, rows: 20)
+            hostView.connect(to: overlayTab.bridge)
+            overlayTab.bridge.adoptHost(hostView)
+            hostView.frame = NSRect(x: 0, y: 0, width: 640, height: 400)
+            terminalView.frame = hostView.bounds
+            overlayTab.bridge.feed(Data("hello\r\n".utf8))
+            overlayTab.handleOSCEvent(.promptStarted)
+            overlayTab.handleOSCEvent(.commandStarted(command: "ls"))
+            overlayTab.bridge.feed(Data("a b c\r\n".utf8))
+            overlayTab.handleOSCEvent(.commandFinished(exitCode: 1))
+            let bands = overlayTab.bridge.blockOverlayBands(blocks: overlayTab.commandBlocks,
+                                                            viewHeight: terminalView.bounds.height)
+            expect(bands.count == 1, "a finished command produces one band")
+            if let band = bands.first {
+                expect(band.failed && band.showsDivider, "failed block carries the failure flag and a divider")
+                expect(band.height > 0 && band.top >= 0
+                       && band.top + band.height <= terminalView.bounds.height + 0.5,
+                       "band stays inside the terminal view")
+            } else {
+                expect(false, "band geometry is available")
+            }
+
+            // Scrolled into history: a block that starts above the viewport is
+            // clipped and loses its divider, and never exceeds the view.
+            overlayTab.handleOSCEvent(.promptStarted)
+            overlayTab.handleOSCEvent(.commandStarted(command: "seq 1 60"))
+            overlayTab.bridge.feed(Data((0..<60).map { "line \($0)\r\n" }.joined().utf8))
+            overlayTab.handleOSCEvent(.commandFinished(exitCode: 0))
+            terminalView.scroll(toPosition: 0.5)
+            let scrolled = overlayTab.bridge.blockOverlayBands(blocks: overlayTab.commandBlocks,
+                                                              viewHeight: terminalView.bounds.height)
+            expect(scrolled.count == 1, "the block spanning the viewport stays visible after scrolling")
+            if let band = scrolled.first {
+                expect(!band.showsDivider && band.top == 0, "a block starting above the viewport is clipped and loses its divider")
+                expect(band.height <= terminalView.bounds.height + 0.5, "a scrolled band never exceeds the view")
+            } else {
+                expect(false, "scrolled band geometry is available")
+            }
+
+            // Picking a pane from another workspace only dials that pane.
+            let paneC = UUID(), paneD = UUID()
+            let otherBoard = BoardDefinition(name: "other-board",
+                                             panes: [BoardPaneDefinition(id: paneC, hostID: hostB.id),
+                                                     BoardPaneDefinition(id: paneD, hostID: hostA.id)],
+                                             layout: "grid",
+                                             tree: .split(axis: .horizontal, fraction: 0.5,
+                                                          first: .pane(paneC), second: .pane(paneD)),
+                                             focusedPaneID: paneC)
+            try store.save(board: otherBoard)
+            app.boards.append(otherBoard)
+            app.openBoardTab(otherBoard.id, connect: false)
+            if let pick = app.sessionSwitcherItems().first(where: { $0.id == paneC }) {
+                app.openSession(pick)
+                expect(app.currentBoard?.id == otherBoard.id && app.currentBoard?.focusedPaneID == paneC,
+                       "picking a pane focuses it in its workspace")
+                expect(app.boardSession(id: paneD)?.connectionState == .idle,
+                       "the other pane in that workspace is left alone")
+            } else {
+                expect(false, "pane of the second workspace is listed")
+            }
+
+            // One sidebar shortcut: the host list on the start page, the rail
+            // in a tab or workspace.
+            app.selectedTabID = nil
+            app.selectedBoardID = nil
+            let hostSidebar = app.settings.startPageSidebarVisible
+            app.toggleSidebarOrRail()
+            expect(app.settings.startPageSidebarVisible == !hostSidebar, "on the start page the shortcut toggles the host sidebar")
+            app.toggleSidebarOrRail()
+            expect(app.settings.startPageSidebarVisible == hostSidebar, "and toggles it back")
+            app.selectedTabID = tab.id
+            let rail = app.fileScope.railVisible
+            app.toggleSidebarOrRail()
+            expect(app.fileScope.railVisible == !rail, "in a tab the shortcut toggles the session rail")
+            app.toggleSessionRail(rail)
+
+            // Every tab and workspace owns its file window: a panel opened in
+            // one is never shown in another, and the two do not affect each other.
+            let tabScope = app.fileScope
+            app.selectedTabID = nil
+            app.selectedBoardID = board.id
+            let boardScope = app.fileScope
+            expect(tabScope !== boardScope, "a tab and a workspace own different file windows")
+            boardScope.viewer.visible = true
+            boardScope.railVisible = true
+            expect(!tabScope.viewer.visible && !tabScope.railVisible,
+                   "opening the file window in one does not open it in the other")
+            boardScope.viewer.visible = false
+            boardScope.railVisible = false
+            app.selectedTabID = tab.id
+            expect(app.fileScope === tabScope, "switching back returns the tab's own file window")
+
+            // File tree and viewer models without a network.
+            let viewer = app.fileScope.viewer
+            expect(FileTreeModel.normalize("/srv/app/") == "/srv/app", "tree normalizes trailing slashes")
+            expect(FileTreeModel.normalize("relative") == "/relative", "tree roots are absolute")
+            app.alert = nil
+            viewer.open(entry: FileEntry(path: "/x.txt", name: "x.txt", kind: .file), tab: tab, client: nil)
+            expect(app.alert != nil, "opening without an SFTP client explains itself")
+            app.alert = nil
+            var buffer = FileViewerModel.OpenFile(sessionID: tab.id, hostName: "fixture-a", path: "/x.txt", name: "x.txt")
+            buffer.text = "a"
+            buffer.originalText = "a"
+            viewer.files.append(buffer)
+            viewer.activeID = buffer.id
+            viewer.updateText("b", fileID: buffer.id)
+            expect(viewer.files.last?.isDirty == true, "editing marks the buffer dirty")
+            viewer.updateText("a", fileID: buffer.id)
+            expect(viewer.files.last?.isDirty == false, "reverting the text clears the dirty flag")
+            viewer.removeFile(buffer.id)
+            expect(viewer.files.isEmpty, "closing removes the buffer")
+
+            // Title bar update entry: a known release installs on click,
+            // downloads show their progress, and idle clicks run a check.
+            expect(UpdateController.titleBarAction(phase: .idle, hasUpdate: false) == .check,
+                   "the update icon checks for updates when idle")
+            expect(UpdateController.titleBarAction(phase: .upToDate, hasUpdate: false) == .check,
+                   "the update icon re-checks when already up to date")
+            expect(UpdateController.titleBarAction(phase: .checking, hasUpdate: false) == .showProgress,
+                   "clicking while checking brings the update window forward")
+            expect(UpdateController.titleBarAction(phase: .available, hasUpdate: true) == .install,
+                   "clicking the arrow installs a known update")
+            expect(UpdateController.titleBarAction(phase: .downloading, hasUpdate: true) == .showProgress,
+                   "clicking during a download shows progress")
+            expect(UpdateController.titleBarAction(phase: .failed, hasUpdate: true) == .retry,
+                   "clicking after a failed install retries")
+            expect(UpdateController.titleBarAction(phase: .failed, hasUpdate: false) == .showProgress,
+                   "clicking after a failed check shows the error window")
+            expect(!UpdateController.shared.hasKnownUpdate,
+                   "a fresh updater has no title bar update arrow")
+            expect(UpdateController.automaticCheckInterval == 30 * 60,
+                   "automatic update checks run every 30 minutes")
         } catch {
             print("FAIL command features: \(error)")
             passed = false

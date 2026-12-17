@@ -42,7 +42,7 @@ func runLocalizationChecks() {
     run("l10n.english is actually English") {
         // A translation accidentally left as the Chinese key would render the
         // UI half-translated; a few names and acronyms are legitimately equal.
-        let allowedSame = Set(["SFTP", "SSH", "HTTP", "SOCKS5", "SOCKS5h", "Termius", "Tauge", "tmux", "vim", "htop", "Ctrl", "Esc", "Tab", "OK"])
+        let allowedSame = Set(["SFTP", "SSH", "HTTP", "SOCKS5", "SOCKS5h", "Termius", "Tauge", "tmux", "vim", "htop", "Ctrl", "Esc", "Tab", "OK", "Diff"])
         var suspicious: [String] = []
         for (key, value) in l10n.englishTranslations where key == value && !allowedSame.contains(key) {
             suspicious.append(key)

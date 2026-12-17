@@ -175,8 +175,7 @@ struct BoardStripTools: View {
         }
         .buttonStyle(.plain)
         .disabled(app.boardSessions.isEmpty)
-        .shortcutTip(on ? L("命令广播已开启 · 点按关闭") : L("命令广播 · 在一个窗格输入，其他窗格同步输入"),
-                     keys: ["⌥⌘B"])
+        .shortcutTip(on ? L("命令广播已开启 · 点按关闭") : L("命令广播 · 在一个窗格输入，其他窗格同步输入"))
     }
 
     /// “未保存” doubles as the save button; ⌘S commits the same thing.
@@ -591,6 +590,19 @@ private struct BoardPaneView: View {
                     y: isFocused ? 1.5 : 1)
             .overlay(dropPreview)
             .padding(showsHeader ? 3 : 0)
+            // Unfocused panes recede towards the chrome colour instead of
+            // turning translucent, so their cards keep their shape.
+            .overlay {
+                if app.settings.dimInactivePanes, !isFocused {
+                    RoundedRectangle(cornerRadius: showsHeader ? 7 : 0, style: .continuous)
+                        .fill(Theme.windowBackground.opacity(0.38))
+                        .allowsHitTesting(false)
+                }
+            }
+            .onHover { inside in
+                guard inside, app.settings.focusFollowsMouse else { return }
+                app.focusBoardPane(session.id)
+            }
             .onDrop(of: [UTType.text],
                     delegate: BoardPaneDropDelegate(paneID: session.id,
                                                     size: proxy.size,

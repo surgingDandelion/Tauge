@@ -203,37 +203,6 @@ struct ConflictPromptView: View {
     }
 }
 
-struct EditorView: View {
-    @EnvironmentObject private var app: AppState
-    let context: EditorContext
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text").foregroundStyle(Theme.secondary)
-                Text(context.path).font(.system(size: 11)).lineLimit(1)
-                Spacer()
-                Button(L("保存")) { app.saveEditor() }
-                Button(L("关闭")) { app.editor = nil }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            Divider()
-            TextEditor(text: Binding(
-                get: { app.editor?.text ?? context.text },
-                set: { newValue in
-                    app.editor?.text = newValue
-                    app.editor?.isDirty = true
-                }
-            ))
-            .font(.system(size: 12, design: .monospaced))
-            .padding(4)
-        }
-        .frame(minWidth: 640, minHeight: 420)
-    }
-}
-
 struct KeyImporterView: View {
     @EnvironmentObject private var app: AppState
     @ViewState private var path = ""

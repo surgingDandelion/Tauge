@@ -196,6 +196,20 @@ HTTPS 代理（P2）与 PAC、连通性测试分阶段耗时未做。
   `SystemSSHChecks` 的真实 bash / zsh 终端用例校验 OSC 133 标记；`Tauge --verify-command-features` 进程内自检。
 - 🟡 未做：命令历史面板与导出、Compose 输入区、远端伴随进程（均不在本次范围）。
 
+### 文件树与预览编辑 ✅（本次新增）
+
+- ✅ 左侧会话栏「文件」页签（`FileTreeModel` + `FileTreePanel`）：通过会话现有 SSH 连接打开独立 SFTP 通道，懒加载目录、
+  展开状态按会话记忆，默认根目录跟随终端上报的目录（OSC 7），可锁定或手动换根。
+- ✅ 右侧文件面板（`FileViewerModel` + `FileViewerPanel`）：多标签、共享缓冲、拖宽、窄窗口覆盖层；`FilePreviewClassifier` 决定
+  文本 / Markdown / 图片 / 二进制 / 过大五种打开方式。
+- ✅ 文本预览与编辑（`CodeTextView`）：NSTextView 封装，行号栏、语法高亮（`SyntaxHighlighter`，纯 Swift、不联网）、
+  查找替换、撤销重做、⌘S 保存；保存前比较远端 mtime/size，冲突时可选覆盖 / 另存 / 放弃。
+- ✅ Git（只读）：`GitStatusParser` 解析 `git status --porcelain=v1 -z`，`UnifiedDiffParser` 解析 `git diff HEAD`；
+  文件树显示分支与状态角标、「只看变更」过滤，面板内提供 Diff 标签。
+- ✅ 右键菜单：预览 / 编辑 / Diff、复制路径与相对路径、在终端中 cd（只粘贴）、下载、新建、重命名、删除。
+- ✅ 原模态编辑器弹窗移除，`AppState.openEditor` 改为打开右侧面板；设置新增「文件树与编辑器」组。
+- 🟡 未做：LSP、hunk 级撤回或暂存、外部编辑器打开。
+
 ## 非功能
 
 - 冷启动、按键回显、SFTP 吞吐、内存占用未做基准（`scripts` 中无 bench）；架构上无阻塞主线程的磁盘/网络操作。
