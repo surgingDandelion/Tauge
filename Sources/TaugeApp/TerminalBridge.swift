@@ -440,8 +440,10 @@ final class TerminalViewHost: NSView {
     private var terminal: TaugeTerminalView? { subviews.first as? TaugeTerminalView }
 
     /// Points this host at the bridge it currently represents. A host reused by
-    /// SwiftUI for another tab releases the previous bridge first.
+    /// SwiftUI for another tab releases the previous bridge first, and a host
+    /// SwiftUI updates again after dismantling becomes usable again.
     func connect(to bridge: TerminalBridge?) {
+        isDismantled = false
         guard self.bridge !== bridge else { return }
         let previous = self.bridge
         self.bridge = bridge
@@ -505,7 +507,6 @@ struct TerminalContainer: NSViewRepresentable {
     }
 
     func updateNSView(_ host: TerminalViewHost, context: Context) {
-        guard !host.isDismantled else { return }
         host.connect(to: bridge)
         host.onSend = onSend
         host.onFilesDropped = onFilesDropped

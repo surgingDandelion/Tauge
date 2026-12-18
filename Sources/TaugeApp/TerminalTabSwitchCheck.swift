@@ -19,7 +19,12 @@ enum TerminalTabSwitchCheck {
             print(directoryFailure.map { "FAIL terminal directory report: \($0)" } ?? "ok terminal directory report")
             let hostFailure = await checkHostOwnership()
             print(hostFailure.map { "FAIL terminal host ownership: \($0)" } ?? "ok terminal host ownership")
-            exit(tabFailure == nil && sftpFailure == nil && directoryFailure == nil && hostFailure == nil ? 0 : 1)
+            let viewerFailure = await checkCodeViewerLayout()
+            print(viewerFailure.map { "FAIL code viewer layout: \($0)" } ?? "ok code viewer layout")
+            let noWrapFailure = await checkCodeViewerWithoutWrapping()
+            print(noWrapFailure.map { "FAIL code viewer without wrapping: \($0)" } ?? "ok code viewer without wrapping")
+            exit(tabFailure == nil && sftpFailure == nil && directoryFailure == nil
+                  && hostFailure == nil && viewerFailure == nil && noWrapFailure == nil ? 0 : 1)
         }
         app.run()
         exit(1)
@@ -217,6 +222,143 @@ enum TerminalTabSwitchCheck {
         guard otherTerminal.superview == nil, other.view == nil else {
             return "dismantling the last host did not unmount the terminal"
         }
+        return nil
+    }
+
+    /// The file panel's text view: the scroll view fills exactly the slot it is
+    /// given, the gutter is a fixed strip beside the clip view, the text
+    /// container follows the text view (never a stale scroll view size), and
+    /// nothing is left in the hierarchy once the view goes away.
+    private static func checkCodeViewerLayout() async -> String? {
+        let source = (0..<400).map { "key\($0) = \($0) # comment \($0)" }.joined(separator: "\n") + "\n"
+        var value = source
+        let codeView = CodeTextView(text: Binding(get: { value }, set: { value = $0 }),
+                                    language: .conf, fontSize: 12, wrap: true, tabWidth: 4, isEditable: false)
+        let view = codeView.frame(width: 420, height: 300)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 300),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: view)
+        window.contentView = host
+
+        func findScrollView() -> CodeScrollView? {
+            var stack: [NSView] = [host]
+            while let view = stack.popLast() {
+                if let scroll = view as? CodeScrollView { return scroll }
+                stack.append(contentsOf: view.subviews)
+            }
+            return nil
+        }
+
+        var ready = false
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let scroll = findScrollView(), let text = scroll.documentView as? NSTextView,
+               text.string == source, text.frame.width > 0, text.frame.height > 300 {
+                ready = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard ready, let scroll = findScrollView(), let textView = scroll.documentView as? NSTextView,
+              let container = textView.textContainer else {
+            return "the code viewer did not lay out its text"
+        }
+
+        guard abs(scroll.frame.width - host.bounds.width) < 0.5, abs(scroll.frame.height - host.bounds.height) < 0.5 else {
+            return "the scroll view \(scroll.frame.size) does not fill its slot \(host.bounds.size)"
+        }
+        let gutter = scroll.gutter
+        guard gutter.frame == NSRect(x: 0, y: 0, width: CodeScrollView.gutterWidth, height: scroll.bounds.height) else {
+            return "the gutter sits at \(gutter.frame) in a \(scroll.bounds.size) scroll view"
+        }
+        // The document starts right after the gutter, however the clip view
+        // achieves that (inset frame or scrolled bounds).
+        let documentOrigin = textView.convert(NSPoint.zero, to: scroll)
+        guard abs(documentOrigin.x - CodeScrollView.gutterWidth) < 0.5, abs(documentOrigin.y) < 0.5 else {
+            return "the document starts at \(documentOrigin) instead of after the gutter "
+                + "(clip \(scroll.contentView.frame), bounds \(scroll.contentView.bounds), text \(textView.frame))"
+        }
+        let expectedWidth = textView.frame.width - textView.textContainerInset.width * 2
+        guard abs(container.containerSize.width - expectedWidth) < 0.5 else {
+            return "the text container is \(container.containerSize.width) wide for a \(textView.frame.width) text view"
+        }
+        for subview in scroll.subviews
+        where subview !== scroll.contentView && subview !== gutter && !(subview is NSScroller) {
+            guard scroll.bounds.contains(subview.frame) else {
+                return "a \(type(of: subview)) reaches outside the scroll view"
+            }
+        }
+
+        let before = gutter.redrawRequests
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 400))
+        for _ in 0..<20 where gutter.redrawRequests == before {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard gutter.redrawRequests > before else { return "scrolling did not reach the gutter" }
+        guard gutter.frame.height == scroll.bounds.height else { return "the gutter changed size while scrolling" }
+
+        // Tearing the host down takes the scroll view out of the window, and
+        // dismantling detaches everything it owns.
+        window.contentView = nil
+        for _ in 0..<20 where scroll.window != nil {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard scroll.window == nil else { return "the code viewer is still in a window after its host went away" }
+        CodeTextView.dismantleNSView(scroll, coordinator: codeView.makeCoordinator())
+        guard scroll.superview == nil, scroll.documentView == nil, gutter.textView == nil else {
+            return "dismantling left the code viewer attached"
+        }
+        return nil
+    }
+
+    /// With wrapping off the document grows sideways instead: the container is
+    /// unbounded, the long line widens the text view, and the document still
+    /// starts after the gutter.
+    private static func checkCodeViewerWithoutWrapping() async -> String? {
+        let source = String(repeating: "abcdefghij ", count: 200) + "\n"
+        var value = source
+        let codeView = CodeTextView(text: Binding(get: { value }, set: { value = $0 }),
+                                    language: .plain, fontSize: 12, wrap: false, tabWidth: 4, isEditable: false)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: codeView.frame(width: 300, height: 200))
+        window.contentView = host
+
+        func findScrollView() -> CodeScrollView? {
+            var stack: [NSView] = [host]
+            while let view = stack.popLast() {
+                if let scroll = view as? CodeScrollView { return scroll }
+                stack.append(contentsOf: view.subviews)
+            }
+            return nil
+        }
+
+        var ready = false
+        for _ in 0..<100 {
+            host.layoutSubtreeIfNeeded()
+            if let scroll = findScrollView(), let text = scroll.documentView as? NSTextView,
+               text.string == source, text.frame.width > 300 {
+                ready = true
+                break
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard ready, let scroll = findScrollView(), let textView = scroll.documentView as? NSTextView,
+              let container = textView.textContainer else {
+            return "the long line did not widen the document"
+        }
+        guard textView.isHorizontallyResizable, container.containerSize.width > 1_000_000 else {
+            return "the text container is \(container.containerSize.width) wide with wrapping off"
+        }
+        guard scroll.hasHorizontalScroller else { return "no horizontal scroller for a wide document" }
+        let origin = textView.convert(NSPoint.zero, to: scroll)
+        guard abs(origin.x - CodeScrollView.gutterWidth) < 0.5, abs(origin.y) < 0.5 else {
+            return "the document starts at \(origin) instead of after the gutter"
+        }
+        guard scroll.gutter.frame == NSRect(x: 0, y: 0, width: CodeScrollView.gutterWidth, height: scroll.bounds.height) else {
+            return "the gutter sits at \(scroll.gutter.frame)"
+        }
+        window.contentView = nil
         return nil
     }
 

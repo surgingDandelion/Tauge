@@ -68,6 +68,33 @@ func runFileFeatureChecks() {
         expect(SyntaxHighlighter.language(forPath: "/x/data.bin") == .plain, "unknown extension")
     }
 
+    run("syntax highlighter splits CRLF and CR files into lines") {
+        let lf = "[Service]\n# note\nRestart=on-failure\n"
+        for (label, source) in [("LF", lf),
+                                ("CRLF", lf.replacingOccurrences(of: "\n", with: "\r\n")),
+                                ("CR", lf.replacingOccurrences(of: "\n", with: "\r"))] {
+            let spans = SyntaxHighlighter.highlight(text: source, language: .conf)
+            let ns = source as NSString
+            let comment = ns.range(of: "# note")
+            let keyword = ns.range(of: "on-failure")
+            expectEqual(spans.filter { NSLocationInRange(comment.location, $0.range) }.map(\.kind), [.comment],
+                        "\(label): the comment ends at the line break")
+            expectEqual(spans.filter { NSLocationInRange(keyword.location, $0.range) }.map(\.kind), [.keyword],
+                        "\(label): a keyword after the comment keeps its offset")
+            expect(spans.allSatisfy { NSMaxRange($0.range) <= ns.length }, "\(label): spans stay inside the text")
+        }
+    }
+
+    run("syntax highlighter stays linear on long lines") {
+        let line = String(repeating: "abc 123 ", count: 20_000)
+        let source = "# header\n" + line + "\n"
+        let started = Date()
+        let spans = SyntaxHighlighter.highlight(text: source, language: .conf)
+        let elapsed = Date().timeIntervalSince(started)
+        expect(spans.count > 20_000, "a long line produces all of its spans")
+        expect(elapsed < 2, "highlighting a \(source.count)-character line took \(elapsed)s")
+    }
+
     run("git status parser reads porcelain v1 -z records") {
         let output = " M b.txt\u{0}R  renamed.txt\u{0}a.txt\u{0}?? untracked.txt\u{0}A  new.swift\u{0}D  gone.txt\u{0}UU conflict.txt\u{0}"
         let entries = GitStatusParser.parse(output)

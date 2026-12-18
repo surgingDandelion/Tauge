@@ -24,6 +24,8 @@ struct FileViewerPanel: View {
         .overlay(alignment: .leading) {
             Rectangle().fill(Theme.separator).frame(width: 0.8)
         }
+        // Nothing inside the panel may paint over the terminals beside it.
+        .clipped()
     }
 
     // MARK: - Tabs
@@ -224,6 +226,9 @@ struct FileViewerPanel: View {
                                  wrap: app.settings.editorAutoWrap,
                                  tabWidth: app.settings.editorTabWidth,
                                  isEditable: false)
+                        // The scroll view takes exactly the slot the panel
+                        // gives it and never asks for more.
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .id("preview-" + file.id.uuidString)
                 }
             }
@@ -241,6 +246,7 @@ struct FileViewerPanel: View {
                             wrap: app.settings.editorAutoWrap,
                             tabWidth: app.settings.editorTabWidth,
                             isEditable: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .id("editor-" + file.id.uuidString)
     }
 

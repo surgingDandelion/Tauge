@@ -49,19 +49,49 @@ public enum SyntaxHighlighter {
         guard language != .plain, language != .markdown, !text.isEmpty else { return [] }
         let keywords = keywordSet(language)
         let types = typeSet(language)
-        let lineComment = lineCommentToken(language)
+        let lineComment = lineCommentToken(language).map { Array($0.unicodeScalars) }
         let supportsBlockComment = blockCommentLanguages.contains(language)
         let caseInsensitive = language == .sql
 
+        // Lines are split on scalar paragraph breaks (LF, CRLF, CR and U+2029).
+        // String.split(separator: "\n") cannot do that: "\r\n" is a single
+        // Character, so a CRLF file would be handed to one pass as one line,
+        // which turns the first comment into a span over the rest of the file
+        // and makes the scan quadratic.
+        let scalars = Array(text.unicodeScalars)
         var spans: [HighlightSpan] = []
-        var offset = 0
         var inBlockComment = false
-        for sub in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(sub)
-            scanLine(line, base: offset, keywords: keywords, types: types,
-                     lineComment: lineComment, supportsBlockComment: supportsBlockComment,
-                     caseInsensitive: caseInsensitive, inBlockComment: &inBlockComment, spans: &spans)
-            offset += line.utf16.count + 1
+        var base = 0
+        var start = 0
+        while start <= scalars.count {
+            var lineEnd = start
+            var breakLength = 0
+            while lineEnd < scalars.count {
+                let scalar = scalars[lineEnd]
+                if scalar == "\n" {
+                    breakLength = 1
+                    break
+                }
+                if scalar == "\r" {
+                    breakLength = (lineEnd + 1 < scalars.count && scalars[lineEnd + 1] == "\n") ? 2 : 1
+                    break
+                }
+                if scalar == "\u{2029}" {
+                    breakLength = 1
+                    break
+                }
+                lineEnd += 1
+            }
+            if lineEnd > start {
+                scanLine(scalars[start..<lineEnd], base: base, keywords: keywords, types: types,
+                         lineComment: lineComment, supportsBlockComment: supportsBlockComment,
+                         caseInsensitive: caseInsensitive, inBlockComment: &inBlockComment, spans: &spans)
+            }
+            if lineEnd >= scalars.count { break }
+            var lineLength = 0
+            for index in start..<lineEnd { lineLength += scalars[index].utf16.count }
+            base += lineLength + breakLength
+            start = lineEnd + breakLength
         }
         return spans
     }
@@ -77,61 +107,65 @@ public enum SyntaxHighlighter {
         }
     }
 
-    private static func scanLine(_ line: String, base: Int,
+    /// Scans one line. `utf16` is the UTF-16 offset of the scalar at `i`
+    /// relative to `base`; every branch advances it by the scalars it consumed,
+    /// so the whole scan is linear in the line length.
+    private static func scanLine(_ scalars: ArraySlice<Unicode.Scalar>, base: Int,
                                  keywords: Set<String>, types: Set<String>,
-                                 lineComment: String?, supportsBlockComment: Bool,
+                                 lineComment: [Unicode.Scalar]?, supportsBlockComment: Bool,
                                  caseInsensitive: Bool, inBlockComment: inout Bool,
                                  spans: inout [HighlightSpan]) {
-        let scalars = Array(line.unicodeScalars)
-        let lineLength = line.utf16.count
+        let first = scalars.startIndex
         let total = scalars.count
-        var i = 0
-        var utf16Offset = 0
+        var lineLength = 0
+        for scalar in scalars { lineLength += scalar.utf16.count }
+        let openBlock: [Unicode.Scalar] = ["/", "*"]
+        let closeBlock: [Unicode.Scalar] = ["*", "/"]
 
-        func offsetOf(_ index: Int) -> Int {
-            var value = base
-            for k in 0..<min(index, scalars.count) { value += scalars[k].utf16.count }
-            return value
-        }
-        func matches(_ token: String, at index: Int) -> Bool {
-            let tokenScalars = Array(token.unicodeScalars)
-            guard index + tokenScalars.count <= total else { return false }
-            for (k, scalar) in tokenScalars.enumerated() where scalars[index + k] != scalar { return false }
+        func matches(_ token: [Unicode.Scalar], at index: Int) -> Bool {
+            guard index + token.count <= total else { return false }
+            for offset in 0..<token.count where scalars[first + index + offset] != token[offset] { return false }
             return true
         }
+        func advance(_ from: Int, _ to: Int) -> Int {
+            var value = 0
+            for index in from..<min(to, total) { value += scalars[first + index].utf16.count }
+            return value
+        }
 
+        var i = 0
+        var utf16 = 0
         while i < total {
-            let scalar = scalars[i]
+            let scalar = scalars[first + i]
             if inBlockComment {
-                if matches("*/", at: i) {
-                    let end = offsetOf(i + 2)
-                    spans.append(HighlightSpan(range: NSRange(location: base + utf16Offset, length: end - (base + utf16Offset)), kind: .comment))
-                    inBlockComment = false
-                    utf16Offset = end - base
+                if matches(closeBlock, at: i) {
+                    let startUTF16 = base + utf16
+                    utf16 += advance(i, i + 2)
                     i += 2
+                    spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: base + utf16 - startUTF16), kind: .comment))
+                    inBlockComment = false
                 } else {
                     i += 1
-                    utf16Offset += scalar.utf16.count
+                    utf16 += scalar.utf16.count
                 }
                 continue
             }
-            if supportsBlockComment, matches("/*", at: i) {
-                let startUTF16 = base + utf16Offset
+            if supportsBlockComment, matches(openBlock, at: i) {
+                let startUTF16 = base + utf16
                 var j = i + 2
                 var closed = false
                 while j < total {
-                    if matches("*/", at: j) { j += 2; closed = true; break }
+                    if matches(closeBlock, at: j) { j += 2; closed = true; break }
                     j += 1
                 }
-                let endUTF16 = offsetOf(j)
-                spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: endUTF16 - startUTF16), kind: .comment))
+                utf16 += advance(i, j)
+                i = min(j, total)
+                spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: base + utf16 - startUTF16), kind: .comment))
                 if !closed { inBlockComment = true }
-                utf16Offset = endUTF16 - base
-                i = j
                 continue
             }
             if let lineComment, matches(lineComment, at: i) {
-                let startUTF16 = base + utf16Offset
+                let startUTF16 = base + utf16
                 let endUTF16 = base + lineLength
                 if endUTF16 > startUTF16 {
                     spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: endUTF16 - startUTF16), kind: .comment))
@@ -140,53 +174,50 @@ public enum SyntaxHighlighter {
             }
             if scalar == "\"" || scalar == "'" || scalar == "\u{60}" {
                 let quote = scalar
-                let startUTF16 = base + utf16Offset
+                let startUTF16 = base + utf16
                 var j = i + 1
                 while j < total {
-                    let c = scalars[j]
+                    let c = scalars[first + j]
                     if c == "\\" && quote != "'" { j += 2; continue }
                     j += 1
                     if c == quote { break }
                 }
-                let endUTF16 = offsetOf(j)
-                spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: endUTF16 - startUTF16), kind: .string))
-                utf16Offset = endUTF16 - base
-                i = j
+                utf16 += advance(i, j)
+                i = min(j, total)
+                spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: base + utf16 - startUTF16), kind: .string))
                 continue
             }
             if scalar >= "0" && scalar <= "9" {
-                let startUTF16 = base + utf16Offset
+                let startUTF16 = base + utf16
                 var j = i + 1
                 while j < total {
-                    let c = scalars[j]
+                    let c = scalars[first + j]
                     if (c >= "0" && c <= "9") || (c >= "a" && c <= "f") || (c >= "A" && c <= "F")
                         || c == "x" || c == "X" || c == "." || c == "_" { j += 1 } else { break }
                 }
-                let endUTF16 = offsetOf(j)
-                spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: endUTF16 - startUTF16), kind: .number))
-                utf16Offset = endUTF16 - base
+                utf16 += advance(i, j)
                 i = j
+                spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: base + utf16 - startUTF16), kind: .number))
                 continue
             }
             if isIdentifierStart(scalar) {
-                let start = i
+                let wordStart = i
                 var j = i + 1
-                while j < total, isIdentifierBody(scalars[j]) { j += 1 }
-                let word = String(String.UnicodeScalarView(scalars[start..<j]))
+                while j < total, isIdentifierBody(scalars[first + j]) { j += 1 }
+                let word = String(String.UnicodeScalarView(scalars[(first + wordStart)..<(first + j)]))
                 let lookup = caseInsensitive ? word.lowercased() : word
-                let startUTF16 = base + utf16Offset
-                let endUTF16 = offsetOf(j)
-                if keywords.contains(lookup) {
-                    spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: endUTF16 - startUTF16), kind: .keyword))
-                } else if types.contains(lookup) || (lookup.first?.isUppercase == true && lookup.count > 1) {
-                    spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: endUTF16 - startUTF16), kind: .type))
-                }
-                utf16Offset = endUTF16 - base
+                let startUTF16 = base + utf16
+                utf16 += advance(i, j)
                 i = j
+                if keywords.contains(lookup) {
+                    spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: base + utf16 - startUTF16), kind: .keyword))
+                } else if types.contains(lookup) || (lookup.first?.isUppercase == true && lookup.count > 1) {
+                    spans.append(HighlightSpan(range: NSRange(location: startUTF16, length: base + utf16 - startUTF16), kind: .type))
+                }
                 continue
             }
             i += 1
-            utf16Offset += scalar.utf16.count
+            utf16 += scalar.utf16.count
         }
     }
 

@@ -56,7 +56,7 @@ private struct WorkspaceRow: View {
                         FileViewerPanel(viewer: viewer)
                             .id(scope.panelKey)
                             .frame(width: panelWidth)
-                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                            .transition(.opacity)
                     }
                 }
                 if showsPanel, !wide {
@@ -65,7 +65,7 @@ private struct WorkspaceRow: View {
                         .frame(width: min(460, max(320, proxy.size.width * 0.86)))
                         .background(Theme.panelBackground)
                         .shadow(color: .black.opacity(0.28), radius: 18, x: -4)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                        .transition(.opacity)
                 }
                 // Only the active tab's file window holds an SFTP channel.
                 // Keying this invisible view by the owner id makes SwiftUI
@@ -78,7 +78,6 @@ private struct WorkspaceRow: View {
                     .onAppear { scope.tree.sync(with: app) }
                     .onDisappear { scope.tree.suspend() }
             }
-            .animation(.easeOut(duration: 0.16), value: showsPanel)
         }
     }
 
