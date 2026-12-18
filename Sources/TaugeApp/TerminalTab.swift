@@ -115,6 +115,9 @@ final class TerminalTab: ObservableObject, Identifiable {
     var connectedAt: Date?
     var reconnectAttempt = 0
     var didAutoOpenSFTP = false
+    /// A visible SFTP panel waiting for the shell's first directory report so
+    /// it can replace the login-directory fallback with the real working folder.
+    var awaitingSFTPDirectoryReport = false
     var isClosing = false
 
     init(id: UUID = UUID(),
@@ -147,6 +150,15 @@ final class TerminalTab: ObservableObject, Identifiable {
         bridge.onDirectoryChange = { [weak self] directory in
             guard let self, !self.isClosing, self.terminalDirectory != directory else { return }
             self.terminalDirectory = directory
+            if self.awaitingSFTPDirectoryReport {
+                self.awaitingSFTPDirectoryReport = false
+                if self.showsSFTP, self.kind == .terminal {
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        await AppState.shared.showSFTPPanel(tab: self)
+                    }
+                }
+            }
             self.onTerminalDirectoryChange?(directory)
             AppState.shared.sessionDidChange()
         }

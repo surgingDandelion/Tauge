@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.17] — 2026-12-18
+
+### 修复
+
+- 终端标签显示 SFTP 面板时默认打开终端当前所在目录，而不是直接回到登录家目录；已打开的 SFTP 通道在再次显示时也会切回终端当前目录。
+
 ## [1.2.16] — 2026-12-18
 
 ### 改进

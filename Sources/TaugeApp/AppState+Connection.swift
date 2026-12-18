@@ -136,7 +136,7 @@ extension AppState {
             }
 
             if tab.showsSFTP {
-                await openSFTP(tab: tab)
+                await showSFTPPanel(tab: tab)
             }
             await openPendingPanes(tab)
             // The shell owns the keyboard as soon as it is attached: without
@@ -643,10 +643,47 @@ extension AppState {
         } else {
             persistWorkspace()
         }
-        guard tab.showsSFTP else { return }
+        guard tab.showsSFTP else {
+            tab.awaitingSFTPDirectoryReport = false
+            return
+        }
+        Task { await showSFTPPanel(tab: tab) }
+    }
+
+    /// Reveals the tab's main SFTP pane. A terminal tab opens in the directory
+    /// its shell is currently in, even when the pane was already open, so
+    /// showing the panel never falls back to the login/home directory while a
+    /// directory report is available.
+    func showSFTPPanel(tab: TerminalTab) async {
+        let pane = tab.remote
+        let terminalDirectory = tab.kind == .terminal
+            ? SFTPPanelDirectory.terminal(tab.terminalDirectory)
+            : nil
+        if tab.kind == .terminal {
+            if terminalDirectory == nil {
+                // The shell may still be starting. Sync once its first directory
+                // report arrives instead of leaving the panel in the login folder.
+                tab.awaitingSFTPDirectoryReport = true
+            } else {
+                tab.awaitingSFTPDirectoryReport = false
+            }
+        }
+        if let terminalDirectory {
+            if await sftpChannelIsUsable(tab: tab, pane: pane) {
+                if POSIXPath.normalize(pane.path) == terminalDirectory {
+                    await pane.refresh()
+                } else {
+                    await pane.goTo(terminalDirectory)
+                }
+                return
+            }
+            // The channel is down or has never been opened: make the attach
+            // start at the terminal directory before refresh re-dials it.
+            pane.startDirectory = terminalDirectory
+        }
         // refreshSFTP re-dials a dead connection, so revealing the panel after a
         // dropped link no longer leaves an empty browser behind.
-        Task { await refreshSFTP(tab: tab) }
+        await refreshSFTP(tab: tab)
     }
 
     func openSFTP(tab: TerminalTab) async {
@@ -714,7 +751,17 @@ extension AppState {
                 configureExtraPaneDirectoryTracking(for: pane)
             }
             let savedPath = settings.restoreLastDirectory && isMain && pane.path != "." ? pane.path : nil
-            let start = pane.openedDirectory ?? pane.startDirectory ?? savedPath
+            let start: String?
+            if isMain, tab.kind == .terminal, pane.openedDirectory == nil {
+                // The panel's first appearance on a terminal tab starts in the
+                // shell's current directory instead of the login/home directory.
+                start = SFTPPanelDirectory.initial(terminalDirectory: tab.terminalDirectory,
+                                                   paneStart: pane.startDirectory,
+                                                   opened: pane.openedDirectory,
+                                                   saved: savedPath)
+            } else {
+                start = pane.startDirectory ?? pane.openedDirectory ?? savedPath
+            }
             let hostDefault = isMain ? tab.host.startDirectory : pane.hostID.flatMap { host(id: $0) }?.startDirectory
             await pane.attach(client: sftp, startDirectory: start, defaultDirectory: hostDefault)
             if isMain {
