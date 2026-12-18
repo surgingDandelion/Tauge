@@ -139,7 +139,8 @@ extension AppState {
 
         var completedBytes: Int64 = 0
         var lastReport = Date.distantPast
-        let startedAt = Date()
+        var rateMeter = TransferRateMeter()
+        rateMeter.reset(at: ProcessInfo.processInfo.systemUptime)
 
         for file in files {
             if Task.isCancelled {
@@ -155,11 +156,12 @@ extension AppState {
                                                  resolveConflict: resolveConflict) { chunk in
                     completedBytes += Int64(chunk)
                     let now = Date()
+                    let speed = rateMeter.record(Int64(chunk),
+                                                 at: ProcessInfo.processInfo.systemUptime)
                     if now.timeIntervalSince(lastReport) > 0.12 {
                         lastReport = now
                         progress.bytesCompleted = completedBytes
-                        let elapsed = max(0.001, now.timeIntervalSince(startedAt))
-                        progress.bytesPerSecond = Double(completedBytes) / elapsed
+                        progress.bytesPerSecond = speed
                         progress.updatedAt = now
                         self.updateTransfer(progress)
                     }
@@ -170,7 +172,7 @@ extension AppState {
                 }
                 progress.bytesCompleted = completedBytes
                 progress.filesCompleted += 1
-                progress.bytesPerSecond = Double(completedBytes) / max(0.001, Date().timeIntervalSince(startedAt))
+                progress.bytesPerSecond = rateMeter.bytesPerSecond
                 progress.updatedAt = Date()
                 updateTransfer(progress)
             } catch {
@@ -182,6 +184,7 @@ extension AppState {
         progress.state = .completed
         progress.bytesCompleted = progress.bytesTotal
         progress.filesCompleted = progress.filesTotal
+        progress.bytesPerSecond = 0
         progress.updatedAt = Date()
         updateTransfer(progress)
         finishRelay(progressID: progressID, state: .completed, error: nil)

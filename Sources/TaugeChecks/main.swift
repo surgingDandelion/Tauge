@@ -389,6 +389,7 @@ runKeychainVaultChecks()
 runLocalVaultChecks()
 await runProxyChecks()
 await runTransferChecks()
+runTransferRateChecks()
 await runSFTPDeletionChecks()
 
 // MARK: - Operating system detection and its bundled logos

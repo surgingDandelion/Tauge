@@ -917,7 +917,9 @@ struct TransferActivityBar: View {
                 .font(.system(size: 9).monospacedDigit())
                 .foregroundStyle(Theme.secondary)
                 .frame(width: 32, alignment: .trailing)
-            Text(FileAttributeFormatter.speed(bytesPerSecond: progress.bytesPerSecond))
+            Text(progress.bytesPerSecond > 0
+                 ? FileAttributeFormatter.speed(bytesPerSecond: progress.bytesPerSecond)
+                 : "—")
                 .font(.system(size: 9).monospacedDigit())
                 .foregroundStyle(Theme.secondary)
                 .frame(width: 66, alignment: .trailing)

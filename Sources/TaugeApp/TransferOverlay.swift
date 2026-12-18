@@ -89,7 +89,9 @@ struct TransferHUD: View {
                 .controlSize(.small)
             HStack(spacing: 8) {
                 Text(FileAttributeFormatter.size(progress.bytesCompleted) + " / " + FileAttributeFormatter.size(progress.bytesTotal))
-                Text(FileAttributeFormatter.speed(bytesPerSecond: progress.bytesPerSecond))
+                Text(progress.bytesPerSecond > 0
+                     ? FileAttributeFormatter.speed(bytesPerSecond: progress.bytesPerSecond)
+                     : "—")
                 if let remaining = progress.remainingTime {
                     Text(L("剩余 ") + FileAttributeFormatter.duration(remaining))
                 }

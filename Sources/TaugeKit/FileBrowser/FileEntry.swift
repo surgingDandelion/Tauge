@@ -146,11 +146,14 @@ public enum FileAttributeFormatter {
 
     public static func duration(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "--" }
-        if seconds < 60 { return String(Int(seconds)) + "s" }
-        if seconds < 3600 {
-            return String(Int(seconds) / 60) + "m " + String(Int(seconds) % 60) + "s"
+        // Estimates round up so a transfer that is not finished never reads
+        // "remaining 0s" while it still has less than a second to go.
+        let total = Int(seconds.rounded(.up))
+        if total < 60 { return String(total) + "s" }
+        if total < 3600 {
+            return String(total / 60) + "m " + String(total % 60) + "s"
         }
-        return String(Int(seconds) / 3600) + "h " + String((Int(seconds) % 3600) / 60) + "m"
+        return String(total / 3600) + "h " + String((total % 3600) / 60) + "m"
     }
 }
 

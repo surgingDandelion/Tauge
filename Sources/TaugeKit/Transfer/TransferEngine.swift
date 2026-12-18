@@ -163,6 +163,7 @@ public actor TransferEngine {
         var resolveUploadConflict: UploadConflictResolver?
         var interactiveUploads: [String: InteractiveUpload] = [:]
         var progress: TransferProgress
+        var rateMeter = TransferRateMeter()
         var task: Task<Void, Never>?
         var pauseRequested = false
         var cancelRequested = false
@@ -409,6 +410,7 @@ public actor TransferEngine {
         managed.progress.updatedAt = Date()
         managed.pauseRequested = false
         managed.cancelRequested = false
+        managed.rateMeter.reset(at: ProcessInfo.processInfo.systemUptime)
         let item = managed.item
         let remote = managed.remote
         let resolveUploadConflict = managed.resolveUploadConflict
@@ -511,6 +513,16 @@ public actor TransferEngine {
         managed.progress.updatedAt = Date()
         items[id] = managed
         emit(id)
+    }
+
+    /// Accounts for bytes that actually reached their destination and returns
+    /// the item's current smoothed rate. Keeping the meter on the item lets a
+    /// multi-file transfer report one continuous speed across its files.
+    private func recordTransferred(_ id: UUID, bytes: Int64) -> Double {
+        guard var managed = items[id] else { return 0 }
+        let rate = managed.rateMeter.record(bytes, at: ProcessInfo.processInfo.systemUptime)
+        items[id] = managed
+        return rate
     }
 
     private func checkCancellation(_ id: UUID) throws {
@@ -718,7 +730,6 @@ public actor TransferEngine {
             var pending: [(offset: Int64, task: Task<Data, Error>)] = []
             let window = activeConfiguration.downloadWindow
             let chunkSize = Int64(activeConfiguration.chunkSize)
-            let started = Date()
 
             while true {
                 try checkCancellation(itemID)
@@ -737,12 +748,11 @@ public actor TransferEngine {
                 if data.isEmpty { break }
                 try fileHandle.seek(toOffset: UInt64(writeOffset))
                 try fileHandle.write(contentsOf: data)
-                writeOffset += Int64(data.count)
-
-                let elapsed = Date().timeIntervalSince(started)
-                let speed = elapsed > 0.3 ? Double(writeOffset - offset) / elapsed : 0
+                let received = Int64(data.count)
+                writeOffset += received
+                let speed = recordTransferred(itemID, bytes: received)
                 mutate(itemID) { progress in
-                    progress.bytesCompleted += Int64(data.count)
+                    progress.bytesCompleted += received
                     progress.bytesPerSecond = speed
                 }
             }
@@ -995,7 +1005,6 @@ public actor TransferEngine {
             var nextOffset = offset
             let window = activeConfiguration.uploadWindow
             let chunkSize = Int(activeConfiguration.chunkSize)
-            let started = Date()
 
             while nextOffset < file.size || !pending.isEmpty {
                 try checkCancellation(itemID)
@@ -1014,8 +1023,8 @@ public actor TransferEngine {
                 guard !pending.isEmpty else { break }
                 let entry = pending.removeFirst()
                 try await entry.task.value
-                let elapsed = Date().timeIntervalSince(started)
-                let speed = elapsed > 0.3 ? Double(nextOffset - offset) / elapsed : 0
+                let written = Int64(entry.size)
+                let speed = recordTransferred(itemID, bytes: written)
                 if trackResume {
                     // Responses can arrive out of order. Only retain the
                     // contiguous prefix whose writes were acknowledged.
@@ -1023,7 +1032,7 @@ public actor TransferEngine {
                         path: target.path, bytesWritten: entry.offset + Int64(entry.size))
                 }
                 mutate(itemID) { progress in
-                    progress.bytesCompleted += Int64(entry.size)
+                    progress.bytesCompleted += written
                     progress.bytesPerSecond = speed
                 }
             }
