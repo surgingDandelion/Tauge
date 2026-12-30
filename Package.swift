@@ -49,6 +49,7 @@ let package = Package(
         .executableTarget(
             name: "TaugeCLI",
             dependencies: [
+                .product(name: "Logging", package: "swift-log"),
                 "TaugeKit",
                 .product(name: "NIOPosix", package: "swift-nio"),
             ],

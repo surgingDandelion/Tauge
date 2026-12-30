@@ -591,30 +591,46 @@ public actor SSHClient {
     /// is returned even when the peer never closes the channel: a login script
     /// that hangs should not stall the UI, and a partial probe is still useful.
     public func runCommand(_ command: String, timeout: TimeAmount = .seconds(12)) async throws -> String {
+        let result = try await captureCommand(command, timeout: timeout, maxBytes: Int.max, mergeBuiltin: true)
+        if transportKind == .system, result.exitCode != 0, result.stdout.isEmpty, let options = systemOptions {
+            throw SSHClient.systemSSHFailure(result, host: options.host, port: options.port)
+        }
+        return result.stdoutText
+    }
+
+    func captureCommand(_ command: String, timeout: TimeAmount, maxBytes: Int,
+                        mergeBuiltin: Bool = false) async throws -> SystemSSHResult {
         if transportKind == .system {
-            return try await runSystemCommand(command, timeout: timeout)
+            return try await runSystemCommand(command, timeout: timeout, maxBytes: maxBytes)
         }
         guard let root = rootChannel, root.isActive else {
             throw handshakeFailure ?? SSHClientError.notConnected
         }
-        let collector = SSHCommandCollector()
+        let collector = CommandCapture(limit: maxBytes)
         // Close and timeout race to resolve the wait; the latch makes sure the
         // promise is fulfilled exactly once. The defer covers every early exit
         // (channel open refused, exec rejected): a NIO promise that is released
         // unfulfilled traps, which used to take the whole app down when a server
         // said no to the probe.
         let latch = SSHOnceLatch()
-        let done = root.eventLoop.makePromise(of: Void.self)
-        defer { if latch.fire() { done.succeed(()) } }
+        let done = root.eventLoop.makePromise(of: Bool.self)
+        defer { if latch.fire() { done.succeed(false) } }
         let adapter = SSHChannelAdapter()
         adapter.onData = { collector.append($0) }
-        adapter.onClose = { _ in
-            if latch.fire() { done.succeed(()) }
+        adapter.onStderr = { collector.append($0, stderr: !mergeBuiltin) }
+        adapter.onExit = { collector.exited($0) }
+        adapter.onExecRejected = {
+            if latch.fire() { done.fail(RemoteCommandServiceError.execRejected) }
+        }
+        adapter.onClose = { error in
+            guard latch.fire() else { return }
+            if let error { done.fail(error) } else { done.succeed(false) }
         }
         let channel = try await openChildChannel(parent: root, type: .session, adapter: adapter)
         let timeoutTask = channel.eventLoop.scheduleTask(in: timeout) {
+            guard latch.fire() else { return }
+            done.succeed(true)
             channel.close(mode: .all, promise: nil)
-            if latch.fire() { done.succeed(()) }
         }
         defer { timeoutTask.cancel() }
         do {
@@ -627,8 +643,8 @@ public actor SSHClient {
         }
         // Resolved by the close event or by the timeout, so this never waits
         // longer than `timeout` plus one event-loop tick.
-        try await done.futureResult.get()
-        return collector.output
+        let timedOut = try await done.futureResult.get()
+        return collector.result(timedOut: timedOut)
     }
 
     // MARK: - System ssh transport
@@ -769,18 +785,18 @@ public actor SSHClient {
         return client
     }
 
-    private func runSystemCommand(_ command: String, timeout: TimeAmount) async throws -> String {
+    private func runSystemCommand(_ command: String, timeout: TimeAmount, maxBytes: Int) async throws -> SystemSSHResult {
         guard let workspace = systemWorkspace, let options = systemOptions else {
             throw SSHClientError.notConnected
         }
         let seconds = max(Double(timeout.nanoseconds) / 1_000_000_000, 1)
         let result = await Task.detached(priority: .userInitiated) {
-            SystemSSHRunner.run(options: options, workspace: workspace, command: command, timeout: seconds)
+            SystemSSHRunner.run(options: options, workspace: workspace, command: command, timeout: seconds, maxBytes: maxBytes)
         }.value
-        if result.exitCode != 0 && result.stdout.isEmpty {
+        if !result.timedOut && (result.exitCode == 255 || result.exitCode < 0) {
             throw SSHClient.systemSSHFailure(result, host: options.host, port: options.port)
         }
-        return result.stdoutText
+        return result
     }
 
     private func pruneSystemChildren() {
@@ -1034,25 +1050,6 @@ public enum SSHClientError: Error, LocalizedError {
         case .unsupported(let feature): return L("暂不支持：") + feature
         case .channelOpenTimedOut: return L("打开 SSH 通道超时")
         }
-    }
-}
-
-/// Accumulates the bytes of one exec channel's stdout/stderr.
-private final class SSHCommandCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        data.append(chunk)
-        lock.unlock()
-    }
-
-    var output: String {
-        lock.lock()
-        let copy = data
-        lock.unlock()
-        return String(decoding: copy, as: UTF8.self)
     }
 }
 

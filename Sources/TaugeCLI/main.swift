@@ -1,48 +1,114 @@
 import Foundation
+import Logging
 import NIOPosix
 import TaugeKit
 
 @main
 enum TaugeCLI {
-    static func main() async {
-        do {
-            try await run(arguments: Array(CommandLine.arguments.dropFirst()))
-        } catch {
-            FileHandle.standardError.write(Data(("tauge: " + (error.localizedDescription) + "\n").utf8))
-            Foundation.exit(1)
-        }
-    }
+    static let usage = """
+    tauge exec <target> [--json] [--timeout seconds] [--max-bytes n] -- 'shell command'
+    tauge exec <target> [--json] --stdin < script.sh
+    tauge find <keyword> [--limit n] [--json]
+    tauge info <target> [--json]
+    tauge machine list [--json]
+    tauge cp [-r] machineA:/source machineB:/destination [--json]
+    tauge doctor [--json] | tauge help [--json] | tauge mcp
 
-    private static func run(arguments: [String]) async throws {
-        guard let command = arguments.first else {
-            printUsage()
+    Known target: tauge exec web-01 --json -- 'uptime; df -h'
+    Partial name: tauge find web --json
+    \(Agent.guide)
+    One command string is raw shell syntax. Multiple arguments after -- are literal argv.
+    Timeout defaults to 30s. JSON exec keeps 32768 bytes (head and tail).
+    Legacy --machine <target> keeps old fields and unlimited output unless --max-bytes is set.
+    Read JSON even on nonzero exit. Check exitCode, stdout, stderr and error.code.
+    If truncated, narrow the query or increase --max-bytes for safe reads.
+    """
+
+    static func main() async {
+        // Keep SSH library logs off stdout, which carries JSON or MCP frames.
+        LoggingSystem.bootstrap { _ in SwiftLogNoOpLogHandler() }
+        let args = Array(CommandLine.arguments.dropFirst())
+        let flags = args.prefix { $0 != "--" }
+        let json = flags.contains("--json")
+        if args.isEmpty || args.first == "help" || flags.contains("--help") || flags.contains("-h") {
+            if json {
+                let help: JSON = ["ok": true, "usage": usage, "tools": MCP.tools]
+                print((try? Agent.string(help)) ?? "{}")
+            } else { print(usage) }
             return
         }
-        switch command {
-        case "machine", "machines":
-            try await withContext { service, _ in
-                try listMachines(service: service, arguments: Array(arguments.dropFirst()))
-            }
-        case "exec":
-            try await withContext { service, _ in
-                try await execute(service: service, arguments: Array(arguments.dropFirst()))
-            }
-        case "cp":
-            try await withContext { service, _ in
-                try await copy(service: service, arguments: Array(arguments.dropFirst()))
-            }
-        case "mcp":
+        var status: Int32 = 0
+        do {
+            let verb = args[0]
+            let rest = Array(args.dropFirst())
+            let exec = verb == "exec" ? try ExecOptions(rest, json: json) : nil
+            var values = rest.filter { $0 != "--json" }
             try await withContext { service, mcpEnabled in
-                guard mcpEnabled else {
-                    throw CLIError.message("MCP 通道未启用，请在 Tauge 设置的通用区打开 MCP 开关。")
+                switch verb {
+                case "machine", "machines":
+                    guard values.isEmpty || values == ["list"] else {
+                        throw CLIError.usage("Use tauge find <keyword> or tauge machine list")
+                    }
+                    try listMachines(service: service, arguments: rest)
+                case "find", "info":
+                    var limit = 10
+                    if verb == "find", let i = values.firstIndex(of: "--limit") {
+                        guard i + 1 < values.count, let n = Int(values[i+1]), (1...100).contains(n) else {
+                            throw CLIError.usage("--limit requires 1...100")
+                        }
+                        limit = n
+                        values.removeSubrange(i...i+1)
+                    }
+                    guard values.count == 1, !values[0].isEmpty else { throw CLIError.usage("Supply one name, hostname, IP or UUID") }
+                    let result: JSON = verb == "find"
+                        ? try Agent.find(service, query: values[0], limit: limit)
+                        : ["ok": true, "machine": try Agent.object(service.info(values[0]))]
+                    if json { print(try Agent.string(result)) }
+                    else {
+                        let rows = result["machines"] as? [JSON] ?? [result["machine"] as? JSON ?? [:]]
+                        for row in rows {
+                            print(["id","name","host","port","group"].map { String(describing: row[$0] ?? "") }.joined(separator: "\t"))
+                        }
+                        if result["truncated"] as? Bool == true { print("More matches available. Narrow the query or use --limit.") }
+                    }
+                case "doctor":
+                    let count = try service.targets().count
+                    if json { print(try Agent.string(["ok": true, "machineCount": count, "mcpEnabled": mcpEnabled])) }
+                    else { print("Catalog readable, \(count) machines, MCP enabled: \(mcpEnabled)") }
+                case "exec":
+                    guard let exec else { return }
+                    let result = try await Agent.execute(service, target: exec.target, command: exec.command,
+                                                         timeout: exec.timeout, bytes: exec.bytes, legacy: exec.legacy)
+                    if json { print(try Agent.string(result)) }
+                    else {
+                        print(result["stdout"] as? String ?? "", terminator: "")
+                        diagnostic(result["stderr"] as? String ?? "")
+                        if let error = result["error"] as? JSON { diagnostic(error["message"] as? String ?? "") }
+                        if let hint = result["hint"] as? String { diagnostic(hint) }
+                    }
+                    if result["ok"] as? Bool != true {
+                        let code = result["exitCode"] as? Int ?? (result["timedOut"] as? Bool == true ? 124 : 1)
+                        status = Int32(clamping: (1...255).contains(code) ? code : 1)
+                    }
+                case "cp":
+                    try await copy(service: service, arguments: rest)
+                case "mcp":
+                    guard mcpEnabled else { throw CLIError.message("MCP 通道未启用，请在 Tauge 设置的通用区打开 MCP 开关。") }
+                    try await runMCP(service: service)
+                default: throw CLIError.usage("Unknown command: " + verb + ". See tauge help.")
                 }
-                try await runMCP(service: service)
             }
-        case "help", "--help", "-h":
-            printUsage()
-        default:
-            throw CLIError.usage("未知命令：" + command)
+        } catch {
+            if json, let line = try? Agent.string(Agent.failure(error)) { print(line) }
+            else { diagnostic("tauge: " + error.localizedDescription) }
+            status = 1
         }
+        if status != 0 { Foundation.exit(status) }
+    }
+
+    static func diagnostic(_ text: String) {
+        guard !text.isEmpty else { return }
+        FileHandle.standardError.write(Data((text.hasSuffix("\n") ? text : text + "\n").utf8))
     }
 
     private static func listMachines(service: RemoteCommandService,
@@ -56,28 +122,6 @@ enum TaugeCLI {
         for machine in machines {
             let line = machine.id.uuidString + "\t" + machine.name + "\t" + machine.address
             print(line)
-        }
-    }
-
-    private static func execute(service: RemoteCommandService,
-                                arguments: [String]) async throws {
-        guard let machineIndex = arguments.firstIndex(of: "--machine"), machineIndex + 1 < arguments.count else {
-            throw CLIError.usage("exec 需要 --machine <名称或 ID>")
-        }
-        let machineValue = arguments[machineIndex + 1]
-        let json = arguments.contains("--json")
-        let commandStart = arguments.firstIndex(of: "--").map { $0 + 1 } ?? arguments.count
-        guard commandStart < arguments.count else {
-            throw CLIError.usage("exec 需要在 -- 后提供命令")
-        }
-        let command = arguments[commandStart...].joined(separator: " ")
-        let result = try await service.execute(target: machineValue,
-                                               command: command)
-        if json {
-            let data = try JSONEncoder().encode(result)
-            print(String(decoding: data, as: UTF8.self))
-        } else {
-            print(result.output, terminator: result.output.hasSuffix("\n") ? "" : "\n")
         }
     }
 
@@ -101,7 +145,7 @@ enum TaugeCLI {
             let data = try JSONEncoder().encode(result)
             print(String(decoding: data, as: UTF8.self))
         } else {
-            print("copied (result.files) file(s), (result.bytes) bytes in (result.durationMilliseconds) ms")
+            print("copied \(result.files) file(s), \(result.bytes) bytes in \(result.durationMilliseconds) ms")
         }
     }
 
@@ -119,8 +163,10 @@ enum TaugeCLI {
 
     private static func withContext(_ operation: (RemoteCommandService, Bool) async throws -> Void) async throws {
         let url = catalogURL()
-        _ = try? HostStore.migrateLegacyDatabaseIfNeeded(to: url)
-        _ = try? LocalVaultStore.migrateLegacyDirectoryIfNeeded(to: url.deletingLastPathComponent())
+        if url.standardizedFileURL == HostStore.defaultDatabaseURL().standardizedFileURL {
+            _ = try? HostStore.migrateLegacyDatabaseIfNeeded(to: url)
+            _ = try? LocalVaultStore.migrateLegacyDirectoryIfNeeded(to: url.deletingLastPathComponent())
+        }
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw CLIError.message("找不到 Tauge 配置数据库：" + url.path)
         }
@@ -156,16 +202,6 @@ enum TaugeCLI {
         return HostStore.defaultDatabaseURL()
     }
 
-    private static func printUsage() {
-        print("""
-        tauge machine list [--json]
-        tauge exec --machine <name-or-id> [--json] -- <command> [args...]
-        tauge cp [-r] machineA:/source machineB:/destination
-        tauge mcp
-        """)
-    }
-
-
     private static func runMCP(service: RemoteCommandService) async throws {
         while let line = readLine() {
             guard let data = line.data(using: .utf8),
@@ -197,62 +233,23 @@ enum TaugeCLI {
         case "initialize":
             return ["jsonrpc": "2.0", "id": id ?? NSNull(),
                     "result": ["protocolVersion": "2025-06-18",
+                                "instructions": MCP.instructions,
                                 "capabilities": ["tools": [:]],
                                 "serverInfo": ["name": "tauge", "version": TaugeAppInfo.version]]]
         case "notifications/initialized":
             return ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": [:]]
+        case "ping":
+            return ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": [:]]
         case "tools/list":
-            return ["jsonrpc": "2.0", "id": id ?? NSNull(),
-                    "result": ["tools": [
-                        ["name": "tauge_targets", "description": "List authorized Tauge machines", "inputSchema": ["type": "object"]],
-                        ["name": "tauge_exec", "description": "Run a remote command through Tauge", "inputSchema": [
-                            "type": "object",
-                            "properties": ["target": ["type": "string"], "command": ["type": "string"], "timeoutSeconds": ["type": "number"]],
-                            "required": ["target", "command"]
-                        ]]
-                    ]]]
+            return ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": ["tools": MCP.tools]]
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let arguments = params["arguments"] as? [String: Any] ?? [:]
-            let result = try await callMCPTool(name: name, arguments: arguments, service: service)
+            let result = try await MCP.call(name: name, arguments: arguments, service: service)
             return ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": result]
         default:
             return ["jsonrpc": "2.0", "id": id ?? NSNull(),
                     "error": ["code": -32601, "message": "Method not found"]]
-        }
-    }
-
-    private static func callMCPTool(name: String,
-                                    arguments: [String: Any],
-                                    service: RemoteCommandService) async throws -> [String: Any] {
-        switch name {
-        case "tauge_targets":
-            let data = try JSONEncoder().encode(service.targets())
-            return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
-        case "tauge_exec":
-            guard let target = arguments["target"] as? String,
-                  let command = arguments["command"] as? String else {
-                return ["isError": true, "content": [["type": "text", "text": "target and command are required"]]]
-            }
-            let timeoutSeconds = (arguments["timeoutSeconds"] as? NSNumber)?.doubleValue ?? 30
-            let result = try await service.execute(target: target,
-                                                    command: command,
-                                                    timeout: .milliseconds(Int64(max(1, timeoutSeconds) * 1000)))
-            let data = try JSONEncoder().encode(result)
-            return ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]]]
-        default:
-            return ["isError": true, "content": [["type": "text", "text": "Unknown tool: " + name]]]
-        }
-    }
-}
-
-private enum CLIError: Error, LocalizedError {
-    case usage(String)
-    case message(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .usage(let message), .message(let message): return message
         }
     }
 }

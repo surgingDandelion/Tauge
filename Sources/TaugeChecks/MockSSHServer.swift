@@ -24,6 +24,7 @@ final class MockSSHServer: @unchecked Sendable {
     private let authentication: NIOSSHServerUserAuthenticationDelegate
     private let group: MultiThreadedEventLoopGroup
     private let hostKey: NIOSSHPrivateKey
+    var publicKey: String { String(openSSHPublicKey: hostKey.publicKey) }
     private var channel: Channel?
     private let counterLock = NSLock()
     private var shellCount = 0
@@ -33,6 +34,8 @@ final class MockSSHServer: @unchecked Sendable {
     struct ExecStub {
         let output: String
         let holdOpen: Bool
+        let stderr: String
+        let status: Int?
     }
 
     private var execStubs: [String: ExecStub] = [:]
@@ -96,9 +99,9 @@ final class MockSSHServer: @unchecked Sendable {
 
     /// Answers an `exec` request with the stubbed output. Unstubbed commands are
     /// refused, like a real server running a restricted shell.
-    func stubExec(command: String, output: String, holdOpen: Bool = false) {
+    func stubExec(command: String, output: String, holdOpen: Bool = false, stderr: String = "", status: Int? = 0) {
         counterLock.lock()
-        execStubs[command] = ExecStub(output: output, holdOpen: holdOpen)
+        execStubs[command] = ExecStub(output: output, holdOpen: holdOpen, stderr: stderr, status: status)
         counterLock.unlock()
     }
 
@@ -219,7 +222,14 @@ final class MockSessionHandler: ChannelDuplexHandler {
             write(context: context, Data(stub.output.utf8))
             // A real command exits on its own; closing right after the write lets
             // the client's promise resolve without an explicit EOF exchange.
+            if !stub.stderr.isEmpty {
+                write(context: context, Data(stub.stderr.utf8), type: .stdErr)
+            }
             if !stub.holdOpen {
+                if let status = stub.status {
+                    context.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: status), promise: nil)
+                    context.flush()
+                }
                 context.close(promise: nil)
             }
             return
@@ -264,10 +274,10 @@ final class MockSessionHandler: ChannelDuplexHandler {
         }
     }
 
-    private func write(context: ChannelHandlerContext, _ data: Data) {
+    private func write(context: ChannelHandlerContext, _ data: Data, type: SSHChannelData.DataType = .channel) {
         var buffer = context.channel.allocator.buffer(capacity: data.count)
         buffer.writeBytes(data)
-        context.write(wrapOutboundOut(SSHChannelData(type: .channel, data: .byteBuffer(buffer))), promise: nil)
+        context.write(wrapOutboundOut(SSHChannelData(type: type, data: .byteBuffer(buffer))), promise: nil)
         context.flush()
     }
 }

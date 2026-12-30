@@ -422,6 +422,7 @@ public struct SystemSSHResult: Sendable {
     public var stderr: Data
     public var exitCode: Int32
     public var timedOut: Bool
+    var totalBytes: Int = 0
 
     public var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
     public var stderrText: String { String(decoding: stderr, as: UTF8.self) }
@@ -433,7 +434,7 @@ public enum SystemSSHRunner {
     public static func run(options: SystemSSHOptions,
                            workspace: SystemSSHWorkspace,
                            command: String,
-                           timeout: TimeInterval) -> SystemSSHResult {
+                           timeout: TimeInterval, maxBytes: Int = Int.max) -> SystemSSHResult {
         let arguments = SystemSSHCommandBuilder.arguments(options: options, workspace: workspace, mode: .command(command))
         let environment = SystemSSHCommandBuilder.environment(options: options, workspace: workspace)
 
@@ -448,11 +449,9 @@ public enum SystemSSHRunner {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
 
-        let out = LockedData()
-        let err = LockedData()
-        var exitCode: Int32 = -1
-        var timedOut = false
-
+        let capture = CommandCapture(limit: maxBytes)
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
         do {
             try process.run()
         } catch {
@@ -460,31 +459,28 @@ public enum SystemSSHRunner {
         }
 
         let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            out.append(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
-            group.leave()
+        for (pipe, stderr) in [(stdoutPipe, false), (stderrPipe, true)] {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                while true {
+                    let chunk = pipe.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    capture.append(chunk, stderr: stderr)
+                }
+            }
         }
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            err.append(stderrPipe.fileHandleForReading.readDataToEndOfFile())
-            group.leave()
-        }
-
-        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
-        timer.schedule(deadline: .now() + max(timeout, 0.1))
-        timer.setEventHandler {
-            timedOut = true
+        let timedOut = finished.wait(timeout: .now() + max(timeout, 0.1)) == .timedOut
+        if timedOut && process.isRunning {
             process.terminate()
+            if finished.wait(timeout: .now() + 1) == .timedOut && process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
         }
-        timer.resume()
-
         process.waitUntilExit()
-        timer.cancel()
-        exitCode = process.terminationStatus
         group.wait()
-
-        return SystemSSHResult(stdout: out.value, stderr: err.value, exitCode: exitCode, timedOut: timedOut)
+        if process.terminationReason == .exit { capture.exited(Int(process.terminationStatus)) }
+        return capture.result(timedOut: timedOut)
     }
 }
 
@@ -823,24 +819,5 @@ public final class SystemSSHSFTPTransport: SFTPTransport, SystemSSHChild, @unche
         errorPipe.readabilityHandler = nil
         input.closeFile()
         if process.isRunning { process.terminate() }
-    }
-}
-
-/// Thread-safe byte collector for the command runner.
-final class LockedData: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = Data()
-
-    func append(_ data: Data) {
-        guard !data.isEmpty else { return }
-        lock.lock()
-        storage.append(data)
-        lock.unlock()
-    }
-
-    var value: Data {
-        lock.lock()
-        defer { lock.unlock() }
-        return storage
     }
 }

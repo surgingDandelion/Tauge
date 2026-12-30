@@ -23,11 +23,55 @@ public struct RemoteCommandResult: Codable, Equatable, Sendable {
     public let output: String
     public let durationMilliseconds: Int
 
+    public let target: String
+    public let stderr: String
+    public let exitCode: Int?
+    public let timedOut: Bool
+    public let totalBytes: Int
+    public let returnedBytes: Int
+    public var truncated: Bool { returnedBytes < totalBytes }
+    public var ok: Bool { !timedOut && exitCode == 0 }
+
     public init(targetID: UUID, command: String, output: String, durationMilliseconds: Int) {
         self.targetID = targetID
         self.command = command
         self.output = output
         self.durationMilliseconds = durationMilliseconds
+        self.target = targetID.uuidString
+        self.stderr = ""
+        self.exitCode = nil
+        self.timedOut = false
+        self.totalBytes = output.utf8.count
+        self.returnedBytes = output.utf8.count
+    }
+
+    init(host: SSHHost, command: String, result: SystemSSHResult, durationMilliseconds: Int) {
+        self.targetID = host.id
+        self.target = host.name
+        self.command = command
+        self.output = result.stdoutText
+        self.stderr = result.stderrText
+        self.exitCode = result.timedOut || result.exitCode < 0 ? nil : Int(result.exitCode)
+        self.timedOut = result.timedOut
+        self.totalBytes = result.totalBytes
+        self.returnedBytes = result.stdout.count + result.stderr.count
+        self.durationMilliseconds = durationMilliseconds
+    }
+}
+
+public struct MachineSummary: Encodable, Sendable {
+    public let id: UUID
+    public let name: String
+    public let host: String
+    public let port: Int
+    public let group: String?
+
+    init(_ machine: SSHHost, group: String? = nil) {
+        id = machine.id
+        name = machine.name
+        host = machine.hostname
+        port = machine.port
+        self.group = group
     }
 }
 
@@ -54,6 +98,8 @@ public struct RemoteCopyResult: Codable, Equatable, Sendable {
 
 public enum RemoteCommandServiceError: Error, LocalizedError, Sendable {
     case targetNotFound(String)
+    case lookupFailed(String, ambiguous: Bool, candidates: [MachineSummary])
+    case execRejected
     case unsupportedRoute
     case unsupportedAuthentication(AuthMethod)
     case credentialUnavailable
@@ -62,7 +108,9 @@ public enum RemoteCommandServiceError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        case .lookupFailed(let value, let ambiguous, _): return (ambiguous ? "Ambiguous target: " : "Unknown target: ") + value
         case .targetNotFound(let value): return "Target not found: " + value
+        case .execRejected: return "The SSH server rejected the exec request."
         case .unsupportedRoute: return "The requested SSH route is not supported."
         case .unsupportedAuthentication(let method): return "The selected target uses unsupported authentication: " + method.rawValue
         case .credentialUnavailable: return "The saved credential is unavailable. Unlock Tauge and save the credential first."
@@ -112,15 +160,16 @@ public final class RemoteCommandService: @unchecked Sendable {
     public func execute(target: String,
                         command: String,
                         timeout: TimeAmount = .seconds(30),
+                        maxBytes: Int = Int.max,
                         hostKeyValidator: HostKeyValidator? = nil) async throws -> RemoteCommandResult {
         let started = Date()
         let (host, client) = try await connect(to: target, validator: hostKeyValidator ?? knownHostValidator())
         do {
-            let output = try await client.runCommand(command, timeout: timeout)
+            let result = try await client.captureCommand(command, timeout: timeout, maxBytes: maxBytes)
             await client.shutdown()
-            return RemoteCommandResult(targetID: host.id,
+            return RemoteCommandResult(host: host,
                                        command: command,
-                                       output: output,
+                                       result: result,
                                        durationMilliseconds: Int(Date().timeIntervalSince(started) * 1000))
         } catch {
             await client.shutdown()
@@ -283,14 +332,50 @@ public final class RemoteCommandService: @unchecked Sendable {
         }
     }
 
+    public func find(_ query: String) throws -> [MachineSummary] {
+        try search(query, in: store.hosts())
+    }
+
+    public func info(_ value: String) throws -> MachineSummary {
+        let host = try resolveTarget(value, in: store.hosts())
+        return try search("", in: [host]).first ?? MachineSummary(host)
+    }
+
+    private func search(_ query: String, in hosts: [SSHHost]) throws -> [MachineSummary] {
+        let groups = Dictionary(uniqueKeysWithValues: try store.groups().map { ($0.id, $0) })
+        let needle = query.lowercased()
+        let compact = needle.filter { $0.isLetter || $0.isNumber }
+        return hosts.compactMap { host -> (Int, MachineSummary)? in
+            var parts = [String]()
+            var current = host.groupID
+            var visited = Set<UUID>()
+            while let id = current, visited.insert(id).inserted, let group = groups[id] {
+                parts.append(group.name)
+                current = group.parentID
+            }
+            let path = parts.reversed().joined(separator: "/")
+            let names = [host.name.lowercased(), host.hostname.lowercased()]
+            let rank: Int
+            if needle.isEmpty || names.contains(needle) || host.id == UUID(uuidString: needle) { rank = 0 }
+            else if names.contains(where: { $0.contains(needle) }) { rank = 1 }
+            else if !compact.isEmpty && names.contains(where: {
+                $0.filter { $0.isLetter || $0.isNumber }.contains(compact)
+            }) { rank = 2 }
+            else if ([path, host.notes] + host.tags).contains(where: { $0.lowercased().contains(needle) }) { rank = 3 }
+            else { return nil }
+            return (rank, MachineSummary(host, group: path.isEmpty ? nil : path))
+        }.sorted { $0.0 < $1.0 }.map { $0.1 }
+    }
+
     private func resolveTarget(_ value: String, in hosts: [SSHHost]) throws -> SSHHost {
         if let id = UUID(uuidString: value), let host = hosts.first(where: { $0.id == id }) {
             return host
         }
-        if let host = hosts.first(where: { $0.name == value || $0.hostname == value }) {
-            return host
-        }
-        throw RemoteCommandServiceError.targetNotFound(value)
+        let matches = hosts.filter { !value.isEmpty && ($0.name == value || $0.hostname == value) }
+        if matches.count == 1 { return matches[0] }
+        let choices = try search(matches.isEmpty ? value : "", in: matches.isEmpty ? hosts : matches)
+        throw RemoteCommandServiceError.lookupFailed(value, ambiguous: !matches.isEmpty,
+                                                     candidates: Array(choices.prefix(5)))
     }
 
     private func authentication(for host: SSHHost,

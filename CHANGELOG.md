@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.19] — 2026-12-30
+
+### 命令行与 MCP
+
+- 已知机器名、主机地址、IP 或 UUID 时，可以直接运行 `tauge exec web-01 --json -- 'uptime; df -h'`，或调用 `tauge_exec`。新增 `find` 和 `info`，支持按名称、地址、分组、标签和备注查找机器。
+- 目标不存在或有歧义时返回候选机器，不再默认连接第一台。可以使用 UUID 指定目标。
+- 支持 `--stdin` 传入多行脚本，使用 `--timeout` 和 `--max-bytes` 控制超时与返回量。新增 `tauge doctor --json` 查看本地目录和 MCP 开关状态。
+- 执行结果区分标准输出、标准错误、退出码、超时和截断。MCP 同时返回结构化结果和 JSON 文本，工具说明内置调用示例。
+
+### 脚本兼容性
+
+- 旧的 `--machine` 写法保留原有 JSON 字段，默认不限输出长度。新写法和 MCP 默认保留头尾共 32 KiB。MCP 客户端请读取 `stdout` 和 `stderr`。
+- 远程命令失败时 CLI 会返回非零状态，仍可读取 JSON。超时返回 124，远程命令可能仍在运行，请先核实再重试。
+- `--` 后的单个字符串按 Shell 脚本执行，多个参数按字面值传递。包含管道或重定向时，请将整条命令放在同一对引号中。
+
 ## [1.2.18] — 2026-12-18
 
 ### 修复

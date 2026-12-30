@@ -11,6 +11,9 @@ public final class SSHChannelAdapter: ChannelDuplexHandler, @unchecked Sendable 
     public typealias OutboundOut = SSHChannelData
 
     public var onData: (@Sendable (Data) -> Void)?
+    var onStderr: (@Sendable (Data) -> Void)?
+    var onExecRejected: (@Sendable () -> Void)?
+    var onExit: (@Sendable (Int) -> Void)?
     public var onClose: (@Sendable (Error?) -> Void)?
     private var closed = false
     private var pendingSessionRequest: EventLoopPromise<Bool>?
@@ -20,7 +23,8 @@ public final class SSHChannelAdapter: ChannelDuplexHandler, @unchecked Sendable 
     public func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let channelData = unwrapInboundIn(data)
         guard case .byteBuffer(let buffer) = channelData.data else { return }
-        onData?(Data(buffer: buffer))
+        let receive = channelData.type == .stdErr ? (onStderr ?? onData) : onData
+        receive?(Data(buffer: buffer))
     }
 
     public func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
@@ -47,6 +51,12 @@ public final class SSHChannelAdapter: ChannelDuplexHandler, @unchecked Sendable 
     }
 
     public func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is ChannelFailureEvent, let onExecRejected {
+            onExecRejected()
+            context.close(promise: nil)
+            return
+        }
+        if let status = event as? SSHChannelRequestEvent.ExitStatus { onExit?(status.exitStatus) }
         if pendingSessionRequest != nil {
             if event is ChannelSuccessEvent {
                 completeSessionRequest(.success(true))

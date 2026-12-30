@@ -145,12 +145,31 @@ credential vault and SSH connection code as the app. It never takes a password
 or private key as a command-line argument.
 
 ```bash
+tauge exec prod-web --json -- 'uptime; df -h'
+tauge exec prod-web --json --timeout 60 --max-bytes 65536 --stdin < script.sh
+tauge find web --json
+tauge info prod-web --json
+tauge doctor --json
+tauge help --json
 tauge machine list
 tauge machine list --json
 tauge exec --machine prod-web -- uname -a
 tauge cp machineA:/var/log/app.log machineB:/tmp/app.log
 tauge cp -r machineA:/var/log/app machineB:/tmp/
 ```
+
+Call `tauge_exec` or `tauge exec` directly for a known name, hostname, IP or UUID.
+Use `tauge_find` for partial names, hosts, groups, tags or notes (10 results by default,
+adjust with `--limit`). Resolve duplicates by UUID. `tauge_info` inspects the local catalog.
+`tauge_targets` retains the full listing.
+
+One string after `--` is raw shell syntax. Multiple arguments are literal argv.
+Each call opens a fresh non-interactive shell. Read `ok`, `exitCode`, `stdout`, `stderr`,
+`timedOut` and `truncated` even on nonzero exit. Command timeout defaults to 30 seconds.
+On timeout the CLI exits 124 and the remote process may still be running.
+JSON exec retains up to 32768 bytes across both streams, keeping the head and tail.
+Check `totalBytes` and `returnedBytes` when truncated. Legacy `--machine` keeps the old
+fields and unlimited output by default. MCP provides structuredContent and JSON text.
 
 The `tauge mcp` command starts a local stdio MCP server. Enable it in **Tauge →
 Settings → General → MCP Channel**, then configure an MCP client with the

@@ -118,12 +118,22 @@ func runRemoteCommandServiceChecks() async {
             }
         }
 
-        await runAsync("remote command surfaces the system transport's failure") {
-            do {
-                _ = try await service.execute(target: source.id.uuidString, command: "fixture fails")
-                expect(false, "the subprocess failure should throw")
-            } catch {
-                expect(error.localizedDescription.contains("fixture refused the command"), "the subprocess diagnostic is kept")
+        await runAsync("system transport preserves command exit and stderr") {
+            let result = try await service.execute(target: source.id.uuidString, command: "fixture fails")
+            expectEqual(result.exitCode, 7, "remote status survives empty stdout")
+            expectEqual(result.stderr, "fixture refused the command\n", "diagnostic stays on stderr")
+            expect(!result.ok, "non-zero exit fails")
+            let limited = try await service.execute(target: source.name, command: "fixture command with spaces", maxBytes: 6)
+            expectEqual(limited.output, "stdrt\n", "head and tail")
+            expect(limited.truncated, "large output flagged")
+            let slow = try await service.execute(target: source.name, command: "fixture slow", timeout: .seconds(1))
+            expect(slow.timedOut && slow.exitCode == nil && !slow.ok, "system timeout is explicit")
+            expectEqual(slow.output, "partial", "system timeout keeps partial output")
+        }
+
+        if let cli = ProcessInfo.processInfo.environment["TAUGE_CHECK_CLI"] {
+            await runAsync("CLI and MCP against loopback SSH") {
+                try checkAgentCLI(cli, store: store, root: root)
             }
         }
 
@@ -266,6 +276,7 @@ fi
 case "${2:-}" in
     true) exit 0 ;;
     'fixture command with spaces') printf '%s\n' 'stdout from the system transport' ;;
+    'fixture slow') printf partial; exec /bin/sleep 5 ;;
     'fixture fails') printf '%s\n' 'fixture refused the command' >&2; exit 7 ;;
     *) fail 'unexpected fixture command' ;;
 esac

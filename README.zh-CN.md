@@ -108,12 +108,28 @@ Tauge 提供命令行客户端，复用应用的主机目录、加密凭据库�
 命令行参数不会接收密码或私钥。
 
 ```bash
+tauge exec prod-web --json -- 'uptime; df -h'
+tauge exec prod-web --json --timeout 60 --max-bytes 65536 --stdin < script.sh
+tauge find web --json
+tauge info prod-web --json
+tauge doctor --json
+tauge help --json
 tauge machine list
 tauge machine list --json
 tauge exec --machine prod-web -- uname -a
 tauge cp machineA:/var/log/app.log machineB:/tmp/app.log
 tauge cp -r machineA:/var/log/app machineB:/tmp/
 ```
+
+已知机器名、主机地址、IP 或 UUID 时，直接调用 `tauge_exec` 或 `tauge exec`。只在不确定目标时用
+`tauge_find` 搜索名称、地址、分组、标签或备注。搜索默认显示前 10 条，可用 `--limit` 调整。
+同名机器必须用唯一标识区分。`tauge_info` 只查本地目录。`tauge_targets` 保留完整列表。
+
+`--` 后单个字符串作为 Shell 脚本，多个参数按字面值传递。每次执行使用独立的非交互式 Shell。
+JSON 返回 `ok`、`exitCode`、`stdout`、`stderr`、`timedOut` 和 `truncated`。非零退出时仍需读取
+JSON。命令默认超时 30 秒，超时返回 124，远程进程可能仍在运行。新格式默认保留头尾共 32768 字节，
+截断时请查看 `totalBytes` 和 `returnedBytes`。旧版 `--machine` 保留原字段，默认不限长度。
+MCP 提供 `structuredContent` 和 JSON 文本。
 
 `tauge mcp` 启动本地 stdio MCP 服务。先在 **Tauge → 设置 → 通用 → MCP 通道**
 打开开关，再把下面的配置填入 MCP 客户端。
