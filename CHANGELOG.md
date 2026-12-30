@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.19] — 2026-12-30
+## [1.2.20] — 2026-12-30
 
 ### 命令行与 MCP
 
@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 目标不存在或有歧义时返回候选机器，不再默认连接第一台。可以使用 UUID 指定目标。
 - 支持 `--stdin` 传入多行脚本，使用 `--timeout` 和 `--max-bytes` 控制超时与返回量。新增 `tauge doctor --json` 查看本地目录和 MCP 开关状态。
 - 执行结果区分标准输出、标准错误、退出码、超时和截断。MCP 同时返回结构化结果和 JSON 文本，工具说明内置调用示例。
+- 修复部分 Swift 构建工具无法编译多文件 CLI 入口的问题。
 
 ### 脚本兼容性
 
